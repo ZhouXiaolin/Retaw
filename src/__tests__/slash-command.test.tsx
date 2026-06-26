@@ -5,18 +5,26 @@ import { I18nextProvider } from "react-i18next";
 import i18n from "../i18n";
 import { SlashCommandMenu } from "../features/promptbox/SlashCommandMenu";
 import {
-  ALL_SLASH_COMMANDS,
   BUILTIN_COMMANDS,
-  SKILL_COMMANDS,
   filterCommands,
   isSkill,
   reconstructPrompt,
+  skillsToCommands,
 } from "../features/promptbox/slashCommands";
 
 // The menu pulls translations from i18n; wrap it so keys resolve in tests.
 function withI18n(ui: React.ReactElement) {
   return render(<I18nextProvider i18n={i18n}>{ui}</I18nextProvider>);
 }
+
+// A representative dynamic skill set (as the backend would return).
+const SAMPLE_SKILLS = [
+  { name: "browser", description: "Browser automation skill" },
+  { name: "research", description: "Deep-research skill" },
+  { name: "design", description: "Design / mockups skill" },
+];
+const sampleSkillCommands = skillsToCommands(SAMPLE_SKILLS);
+const fullCatalog = [...BUILTIN_COMMANDS, ...sampleSkillCommands];
 
 // jsdom doesn't implement scrollIntoView; the menu calls it to keep the
 // highlighted row visible. Stub it so rendering doesn't throw.
@@ -27,32 +35,49 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("slashCommands catalog", () => {
-  it("contains the meaningful commands and no removed placeholders", () => {
-    const names = ALL_SLASH_COMMANDS.map((c) => c.name);
+  it("built-ins are the meaningful commands, no removed placeholders", () => {
+    const names = BUILTIN_COMMANDS.map((c) => c.name);
     expect(names).toEqual(
-      expect.arrayContaining(["compact", "btw", "goal", "skill:browser"]),
+      expect.arrayContaining(["compact", "btw", "goal"]),
     );
     // quit / new / mcp were dropped — they have no real backing here.
     expect(names).not.toContain("quit");
     expect(names).not.toContain("new");
     expect(names).not.toContain("mcp");
+    // built-ins are never skills.
+    expect(BUILTIN_COMMANDS.every((c) => !isSkill(c))).toBe(true);
+  });
+});
+
+describe("skillsToCommands", () => {
+  it("prefixes bare skill names with skill:", () => {
+    expect(sampleSkillCommands.map((c) => c.name)).toEqual([
+      "skill:browser",
+      "skill:research",
+      "skill:design",
+    ]);
   });
 
-  it("separates built-ins from skills", () => {
-    expect(BUILTIN_COMMANDS.every((c) => !isSkill(c))).toBe(true);
-    expect(SKILL_COMMANDS.every(isSkill)).toBe(true);
+  it("leaves an already-prefixed name untouched", () => {
+    expect(
+      skillsToCommands([{ name: "skill:foo", description: "x" }]).map(
+        (c) => c.name,
+      ),
+    ).toEqual(["skill:foo"]);
+  });
+
+  it("carries the description through", () => {
+    expect(sampleSkillCommands[0].description).toBe("Browser automation skill");
   });
 });
 
 describe("filterCommands", () => {
   it("returns everything on an empty query", () => {
-    expect(filterCommands(ALL_SLASH_COMMANDS, "")).toHaveLength(
-      ALL_SLASH_COMMANDS.length,
-    );
+    expect(filterCommands(fullCatalog, "")).toHaveLength(fullCatalog.length);
   });
 
   it("matches the command name", () => {
-    const got = filterCommands(ALL_SLASH_COMMANDS, "skill");
+    const got = filterCommands(fullCatalog, "skill");
     expect(got.map((c) => c.name)).toEqual(
       expect.arrayContaining(["skill:browser", "skill:research", "skill:design"]),
     );
@@ -60,7 +85,7 @@ describe("filterCommands", () => {
   });
 
   it("matches across the description, case-insensitively", () => {
-    const got = filterCommands(ALL_SLASH_COMMANDS, "EPHEMERAL");
+    const got = filterCommands(fullCatalog, "EPHEMERAL");
     expect(got.map((c) => c.name)).toEqual(["btw"]);
   });
 });
@@ -83,10 +108,36 @@ describe("reconstructPrompt", () => {
       reconstructPrompt({ name: "btw", description: "" }, "  why is x null  "),
     ).toBe("/btw why is x null");
   });
+
+  it("skill commands reconstruct with the skill: prefix", () => {
+    expect(
+      reconstructPrompt({ name: "skill:browser", description: "" }, "open /"),
+    ).toBe("/skill:browser open /");
+  });
 });
 
 describe("SlashCommandMenu (controlled)", () => {
-  it("renders all catalog rows and section headers", () => {
+  it("renders built-ins + dynamic skills and section headers", () => {
+    withI18n(
+      <SlashCommandMenu
+        query=""
+        highlightIndex={0}
+        onHighlightChange={() => {}}
+        onComplete={() => {}}
+        onClose={() => {}}
+        skills={sampleSkillCommands}
+      />,
+    );
+    // Every catalog command appears (prefixed with "/").
+    for (const cmd of fullCatalog) {
+      expect(screen.getByText(`/${cmd.name}`)).toBeTruthy();
+    }
+    // Both section labels resolve via i18n (locale-safe; suite defaults to zh).
+    expect(screen.getByText(i18n.t("slash.commandsLabel"))).toBeTruthy();
+    expect(screen.getByText(i18n.t("slash.skillsLabel"))).toBeTruthy();
+  });
+
+  it("hides the Skills section when no skills are passed", () => {
     withI18n(
       <SlashCommandMenu
         query=""
@@ -96,14 +147,10 @@ describe("SlashCommandMenu (controlled)", () => {
         onClose={() => {}}
       />,
     );
-    // Every command name appears (prefixed with "/").
-    for (const cmd of ALL_SLASH_COMMANDS) {
+    for (const cmd of BUILTIN_COMMANDS) {
       expect(screen.getByText(`/${cmd.name}`)).toBeTruthy();
     }
-    // Both section labels are present (resolve via i18n so this is locale-safe;
-    // the suite defaults to zh).
-    expect(screen.getByText(i18n.t("slash.commandsLabel"))).toBeTruthy();
-    expect(screen.getByText(i18n.t("slash.skillsLabel"))).toBeTruthy();
+    expect(screen.queryByText(i18n.t("slash.skillsLabel"))).toBeNull();
   });
 
   it("highlights the row at highlightIndex", () => {
@@ -114,10 +161,10 @@ describe("SlashCommandMenu (controlled)", () => {
         onHighlightChange={() => {}}
         onComplete={() => {}}
         onClose={() => {}}
+        skills={sampleSkillCommands}
       />,
     );
     const rows = container.querySelectorAll("button");
-    // Exactly one row carries the active background.
     const active = Array.from(rows).filter((r) =>
       r.className.includes("bg-[var(--color-surface-card)]"),
     );
@@ -134,6 +181,7 @@ describe("SlashCommandMenu (controlled)", () => {
         onHighlightChange={onHighlightChange}
         onComplete={onComplete}
         onClose={() => {}}
+        skills={sampleSkillCommands}
       />,
     );
     const rows = screen.getAllByRole("button");
@@ -143,7 +191,7 @@ describe("SlashCommandMenu (controlled)", () => {
     // Click the first row → completes with that command.
     fireEvent.click(rows[0]);
     expect(onComplete).toHaveBeenCalledWith(
-      expect.objectContaining({ name: ALL_SLASH_COMMANDS[0].name }),
+      expect.objectContaining({ name: BUILTIN_COMMANDS[0].name }),
     );
   });
 
@@ -155,6 +203,7 @@ describe("SlashCommandMenu (controlled)", () => {
         onHighlightChange={() => {}}
         onComplete={() => {}}
         onClose={() => {}}
+        skills={sampleSkillCommands}
       />,
     );
     expect(screen.getByText("/skill:design")).toBeTruthy();

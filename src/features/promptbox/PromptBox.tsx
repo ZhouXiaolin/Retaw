@@ -17,11 +17,13 @@ import { Square } from "lucide-react";
 import { StatusLine } from "./StatusLine";
 import { SlashCommandMenu } from "./SlashCommandMenu";
 import {
-  ALL_SLASH_COMMANDS,
+  BUILTIN_COMMANDS,
   filterCommands,
   reconstructPrompt,
+  skillsToCommands,
   type SlashCommand,
 } from "./slashCommands";
+import { useApp } from "../../store/app";
 
 interface PromptBoxProps {
   onSend: (text: string) => void;
@@ -38,10 +40,22 @@ interface PromptBoxProps {
 
 export function PromptBox(props: PromptBoxProps) {
   const { t } = useTranslation();
+  const { state } = useApp();
   const [text, setText] = useState("");
   const [activeCommand, setActiveCommand] = useState<SlashCommand | null>(null);
   const [highlightIndex, setHighlightIndex] = useState(0);
   const taRef = useRef<HTMLTextAreaElement>(null);
+
+  // Skills come from the store (sourced from ~/.flown/skills via the backend).
+  const skillCommands = useMemo(
+    () => skillsToCommands(state.skills),
+    [state.skills],
+  );
+  // Built-ins first, then dynamic skills — same order the menu renders.
+  const catalog = useMemo(
+    () => [...BUILTIN_COMMANDS, ...skillCommands],
+    [skillCommands],
+  );
 
   // The slash menu shows when the textarea starts with "/" and is a single
   // token, *and* no command chip is active (the chip owns the command slot).
@@ -50,8 +64,8 @@ export function PromptBox(props: PromptBoxProps) {
   const slashQuery = slashMatch?.[1] ?? "";
 
   const filtered = useMemo(
-    () => (slashOpen ? filterCommands(ALL_SLASH_COMMANDS, slashQuery) : []),
-    [slashOpen, slashQuery],
+    () => (slashOpen ? filterCommands(catalog, slashQuery) : []),
+    [slashOpen, slashQuery, catalog],
   );
 
   // Keep the highlight inside the filtered list bounds; reset to the top when
@@ -197,20 +211,23 @@ export function PromptBox(props: PromptBoxProps) {
           className="prompt-textarea min-h-[32px] flex-1 resize-none overflow-y-auto bg-transparent px-1 py-1.5 text-[15px] leading-relaxed text-[var(--color-ink)] outline-none placeholder:text-[var(--color-muted-soft)]"
         />
         <PromptStop onStop={props.onStop} busy={props.busy} />
-        {slashOpen && (
-          <SlashCommandMenu
-            query={slashQuery}
-            placement={props.popoverPlacement ?? "above"}
-            highlightIndex={highlightIndex}
-            onHighlightChange={setHighlightIndex}
-            onComplete={complete}
-            onClose={() => {
-              // Outside click — clear the lone "/" trigger; keep partial typing.
-              if (text === "/") setText("");
-            }}
-          />
-        )}
       </div>
+      {slashOpen && (
+        // Hoisted to the frame root (not the input line) so the menu clears the
+        // status legend: the input line's own stacking context would otherwise
+        // trap the popover's z-index beneath the legend's. See `.slash-menu`.
+        <SlashCommandMenu
+          query={slashQuery}
+          highlightIndex={highlightIndex}
+          onHighlightChange={setHighlightIndex}
+          onComplete={complete}
+          skills={skillCommands}
+          onClose={() => {
+            // Outside click — clear the lone "/" trigger; keep partial typing.
+            if (text === "/") setText("");
+          }}
+        />
+      )}
     </div>
   );
 }

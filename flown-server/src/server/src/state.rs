@@ -203,18 +203,7 @@ impl AppState {
     async fn build_coding_system_prompt(&self, cwd: &str) -> String {
         let config = self.load_flown_config();
         let context_files = coding_core::system_prompt::load_project_context_files(cwd);
-        let home_skills_dir = home_dir()
-            .map(|h| h.join(".flown").join("skills"))
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| ".flown/skills".to_string());
-        let local_skills_dir = std::path::Path::new(cwd)
-            .join(".claude")
-            .join("skills")
-            .to_string_lossy()
-            .to_string();
-        let skills = coding_core::skills::load_skills(&[&home_skills_dir, &local_skills_dir])
-            .await
-            .unwrap_or_default();
+        let skills = self.load_skills_raw(Some(cwd)).await;
 
         coding_core::system_prompt::build_system_prompt(
             coding_core::system_prompt::BuildSystemPromptOptions {
@@ -230,6 +219,51 @@ impl AppState {
             },
         )
         .await
+    }
+
+    /// Resolve the skill scan roots: always `~/.flown/skills`, plus a
+    /// project-local `.claude/skills` when a `cwd` is given. Mirrors the layout
+    /// the coding system prompt depends on.
+    fn skills_dirs(&self, cwd: Option<&str>) -> Vec<String> {
+        let mut dirs = Vec::with_capacity(2);
+        let home_skills_dir = home_dir()
+            .map(|h| h.join(".flown").join("skills"))
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| ".flown/skills".to_string());
+        dirs.push(home_skills_dir);
+        if let Some(cwd) = cwd {
+            dirs.push(
+                std::path::Path::new(cwd)
+                    .join(".claude")
+                    .join("skills")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+        dirs
+    }
+
+    /// Load the raw skills from disk (same source as the system prompt). Errors
+    /// are non-fatal — a missing/unreadable dir just yields no skills.
+    async fn load_skills_raw(&self, cwd: Option<&str>) -> Vec<coding_core::skills::Skill> {
+        let dirs = self.skills_dirs(cwd);
+        let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+        coding_core::skills::load_skills(&refs).await.unwrap_or_default()
+    }
+
+    /// Public read-only view of available skills for the slash-command menu.
+    /// Unlike the system-prompt injection, this does **not** filter out skills
+    /// flagged `disable-model-invocation`: the user can still pick them
+    /// explicitly from the menu even if the model wouldn't auto-invoke them.
+    pub async fn list_skills(&self, cwd: Option<&str>) -> Vec<crate::dto::SkillDto> {
+        self.load_skills_raw(cwd)
+            .await
+            .into_iter()
+            .map(|s| crate::dto::SkillDto {
+                name: s.name,
+                description: s.description,
+            })
+            .collect()
     }
 
     async fn prepare_mcp_tools(&self, harness: Arc<AgentHarness>, built_in_tools: Vec<AgentTool>) {

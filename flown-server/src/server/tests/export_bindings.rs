@@ -16,7 +16,8 @@ use flown_server::dto::{
     ConfiguredProvider, ConversationDto, ConversationHistoryResponse, ConversationListResponse,
     CreateConversationRequest, EnsureProjectRequest, HealthResponse, HistoryMessageDto,
     ModelListResponse, ModelRef, ModelSummary, ProjectDto, ProjectListResponse, PromptRequest,
-    ProviderListResponse, RuntimeConfigResponse, UpdateProjectRequest,
+    ProviderListResponse, RuntimeConfigResponse, SkillDto, SkillListResponse,
+    UpdateProjectRequest,
 };
 use std::path::PathBuf;
 use ts_rs::TS;
@@ -36,12 +37,14 @@ fn export_bindings() {
     for decl in [
         ModelRef::decl(),
         ModelSummary::decl(),
+        SkillDto::decl(),
         ConfiguredProvider::decl(),
         ProjectDto::decl(),
         ConversationDto::decl(),
         RuntimeConfigResponse::decl(),
         ProviderListResponse::decl(),
         ModelListResponse::decl(),
+        SkillListResponse::decl(),
         ProjectListResponse::decl(),
         ConversationListResponse::decl(),
         ConversationHistoryResponse::decl(),

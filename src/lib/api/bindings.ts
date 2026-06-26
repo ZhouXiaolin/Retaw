@@ -6,6 +6,8 @@ export type ModelRef = { provider: string, modelId: string, };
 
 export type ModelSummary = { id: string, name: string, provider: string, api: string, reasoning: boolean, contextWindow: number, maxTokens: number, thinkingLevels: Array<string>, };
 
+export type SkillDto = { name: string, description: string, };
+
 export type ConfiguredProvider = { id: string, type: string | null, baseUrl?: string, apiFormat?: string, apiKeyMasked?: string, models?: Array<string>, };
 
 export type ProjectDto = { id: string, name: string, cwd: string, createdAt: string, };
@@ -17,6 +19,8 @@ export type RuntimeConfigResponse = { agent: unknown, providers: Array<Configure
 export type ProviderListResponse = { providers: Array<string>, };
 
 export type ModelListResponse = { provider: string, models: Array<ModelSummary>, };
+
+export type SkillListResponse = { skills: Array<SkillDto>, };
 
 export type ProjectListResponse = { projects: Array<ProjectDto>, };
 

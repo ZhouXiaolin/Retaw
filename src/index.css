@@ -216,6 +216,23 @@ body {
   bottom: calc(100% + 8px);
 }
 
+/* The slash menu is hoisted to the .prompt-frame root (not the input line) so
+   it can sit ABOVE the status legend without being clipped by the input line's
+   own stacking context (the legend's z-index:10 would otherwise occlude a
+   popover living inside the z-index:1 input line). Anchored to the frame, just
+   above the input rail; opaque so the legend never bleeds through. */
+.slash-menu {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 56px; /* clear the input rail, sit just above it */
+  z-index: 40;  /* above .prompt-legend (10) and .status-popover (30) */
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-canvas);
+  box-shadow: var(--shadow-elevated);
+}
+
 /* The prompt input mirrors the status line: it sits directly on the frame line,
    with the frame's rounded side arcs visible on both sides. */
 .prompt-input-line {

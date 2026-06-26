@@ -71,6 +71,24 @@ pub struct ModelSummary {
     pub thinking_levels: Vec<String>,
 }
 
+/// A discoverable skill from `~/.flown/skills` (and project-local
+/// `.claude/skills`). Only the name + description are surfaced to the UI — the
+/// full body stays server-side (loaded on demand when the model invokes the
+/// skill). Same source of truth as the system-prompt `<available_skills>`
+/// block, exposed read-only for the slash-command menu.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDto {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillListResponse {
+    pub skills: Vec<SkillDto>,
+}
+
 // ── Projects ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, TS)]

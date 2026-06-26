@@ -21,18 +21,20 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
   { name: "goal", description: "Toggle goal mode (persistent autonomous objective)" },
 ];
 
-// Connected skills. Kept as its own array so a future backend skill registry
-// can swap this list without touching the built-ins.
-export const SKILL_COMMANDS: SlashCommand[] = [
-  { name: "skill:browser", description: "Browser automation skill" },
-  { name: "skill:research", description: "Deep-research skill" },
-  { name: "skill:design", description: "Design / mockups skill" },
-];
-
-export const ALL_SLASH_COMMANDS: SlashCommand[] = [
-  ...BUILTIN_COMMANDS,
-  ...SKILL_COMMANDS,
-];
+/**
+ * Map the discoverable skills (from `~/.flown/skills`, loaded by the backend)
+ * into slash commands. The name keeps the `skill:<id>` form so a completed
+ * command reissues `/skill:<id> <args>` through the normal send path — the same
+ * text the model would see if it auto-invoked the skill.
+ */
+export function skillsToCommands(
+  skills: { name: string; description: string }[],
+): SlashCommand[] {
+  return skills.map((s) => ({
+    name: s.name.startsWith("skill:") ? s.name : `skill:${s.name}`,
+    description: s.description,
+  }));
+}
 
 export function isSkill(cmd: SlashCommand): boolean {
   return cmd.name.startsWith("skill:");

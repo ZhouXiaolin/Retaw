@@ -8,19 +8,13 @@
 // hovered row's index upward so keyboard and mouse never disagree.
 import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  ALL_SLASH_COMMANDS,
-  isSkill,
-  type SlashCommand,
-} from "./slashCommands";
+import { BUILTIN_COMMANDS, isSkill, type SlashCommand } from "./slashCommands";
 
 export type { SlashCommand } from "./slashCommands";
 
 interface SlashCommandMenuProps {
   /** Filtered query (the text after the leading "/"). */
   query: string;
-  /** Popover placement relative to the input. Defaults to "above". */
-  placement?: "above" | "below";
   /** Index of the highlighted row, owned by the parent (keyboard / hover). */
   highlightIndex: number;
   /** Report a new highlight (keyboard arrow or mouse hover). */
@@ -29,35 +23,45 @@ interface SlashCommandMenuProps {
   onComplete: (cmd: SlashCommand) => void;
   /** Outside click / Escape — the parent closes the menu. */
   onClose: () => void;
+  /**
+   * Skills from the store (sourced from ~/.flown/skills via the backend).
+   * Empty ⇒ the Skills section is hidden.
+   */
+  skills?: SlashCommand[];
   /** Max visible rows before the list scrolls. Defaults to 5. */
   maxVisible?: number;
 }
 
 export function SlashCommandMenu({
   query,
-  placement = "above",
   highlightIndex,
   onHighlightChange,
   onComplete,
   onClose,
+  skills = [],
   maxVisible = 5,
 }: SlashCommandMenuProps) {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  // Filter across the whole catalog; the two groups stay interleaved by their
-  // catalog order so the flat highlight index is stable.
+  // The full catalog = built-ins + the dynamic skills. Order is stable so the
+  // flat highlight index (built-ins first, then skills) is predictable.
+  const catalog = useMemo(
+    () => [...BUILTIN_COMMANDS, ...skills],
+    [skills],
+  );
+
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return ALL_SLASH_COMMANDS;
-    return ALL_SLASH_COMMANDS.filter((c) =>
+    if (!needle) return catalog;
+    return catalog.filter((c) =>
       `${c.name} ${c.description}`.toLowerCase().includes(needle),
     );
-  }, [query]);
+  }, [catalog, query]);
 
   const builtins = filtered.filter((c) => !isSkill(c));
-  const skills = filtered.filter(isSkill);
+  const skillRows = filtered.filter(isSkill);
   const skillsOffset = builtins.length;
 
   // Close on outside click. ESC handled by the parent (it owns the trigger).
@@ -103,10 +107,7 @@ export function SlashCommandMenu({
   };
 
   return (
-    <div
-      ref={rootRef}
-      className={`status-popover status-popover-${placement} left-3 right-3 w-auto max-w-[480px]`}
-    >
+    <div ref={rootRef} className="slash-menu w-auto max-w-[480px]">
       <p className="border-b border-[var(--color-hairline)] px-3 py-1.5 text-[11px] font-medium uppercase tracking-[1.5px] text-[var(--color-muted-soft)]">
         {t("slash.heading")}
       </p>
@@ -125,10 +126,10 @@ export function SlashCommandMenu({
             {builtins.map((cmd, i) => renderRow(cmd, i))}
           </section>
         )}
-        {skills.length > 0 && (
+        {skillRows.length > 0 && (
           <section>
             <SectionLabel label={t("slash.skillsLabel")} />
-            {skills.map((cmd, i) => renderRow(cmd, skillsOffset + i))}
+            {skillRows.map((cmd, i) => renderRow(cmd, skillsOffset + i))}
           </section>
         )}
       </div>

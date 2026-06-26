@@ -180,6 +180,24 @@ pub async fn models(Query(q): Query<ModelsQuery>) -> Response {
         .into_response()
 }
 
+// ── Skills ──────────────────────────────────────────────────────────────
+
+/// Optional `cwd` narrows the scan to also include `<cwd>/.claude/skills` in
+/// addition to the global `~/.flown/skills`.
+#[derive(Deserialize, Default)]
+pub struct SkillsQuery {
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+pub async fn list_skills(
+    State(state): State<SharedState>,
+    Query(q): Query<SkillsQuery>,
+) -> Response {
+    let skills = state.list_skills(q.cwd.as_deref()).await;
+    (StatusCode::OK, Json(dto::SkillListResponse { skills })).into_response()
+}
+
 fn model_to_summary(m: flown_ai::Model) -> dto::ModelSummary {
     dto::ModelSummary {
         thinking_levels: flown_ai::get_supported_thinking_levels(&m)

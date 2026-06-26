@@ -25,6 +25,7 @@ import type {
   ProviderListResponse,
   RuntimeConfigResponse,
   SseEvent,
+  SkillDto,
   UpdateProjectRequest,
 } from "./bindings";
 
@@ -43,6 +44,7 @@ export type {
   PromptRequest,
   ProviderListResponse,
   SseEvent,
+  SkillDto,
   UpdateProjectRequest,
 };
 
@@ -80,6 +82,13 @@ export const api = {
         params: { provider },
       })
       .then((r) => r.data.models),
+
+  // Discoverable skills from ~/.flown/skills (+ <cwd>/.claude/skills when a
+  // cwd is given). Same source the system prompt's <available_skills> uses.
+  skills: (cwd?: string) =>
+    http
+      .get<SkillDto[]>("/api/skills", { params: cwd ? { cwd } : {} })
+      .then((r) => r.data),
 
   listProjects: () =>
     http.get<ProjectListResponse>("/api/projects").then((r) => r.data.projects),

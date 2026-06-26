@@ -6,6 +6,7 @@ import { AppProvider, useApp } from "../store/app";
 vi.mock("../lib/api", () => ({
   api: {
     config: vi.fn().mockResolvedValue({ models: [] }),
+    skills: vi.fn().mockResolvedValue([]),
   },
 }));
 

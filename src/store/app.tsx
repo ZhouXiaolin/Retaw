@@ -11,7 +11,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { api, type ModelRef, type ModelSummary, type RuntimeConfig } from "../lib/api";
+import { api, type ModelRef, type ModelSummary, type RuntimeConfig, type SkillDto } from "../lib/api";
 
 export type EntryKind =
   | "user-message"
@@ -97,6 +97,8 @@ interface AppState {
   /** Runtime config loaded from ~/.flown/config.json via the backend. */
   config: RuntimeConfig | null;
   models: ModelSummary[];
+  /** Discoverable skills from ~/.flown/skills (slash-command menu source). */
+  skills: SkillDto[];
   activeCwd: string | null;
   /**
    * Monotonic counter bumped whenever a conversation's server-side data may
@@ -136,6 +138,7 @@ type Action =
   | { type: "add_tool_call"; entry: Extract<ChatEntry, { kind: "tool" }> }
   | { type: "add_tool_result"; entry: Extract<ChatEntry, { kind: "tool-result" }> }
   | { type: "set_runtime_config"; config: RuntimeConfig }
+  | { type: "set_skills"; skills: SkillDto[] }
   | { type: "set_model"; model: ModelRef }
   | { type: "set_thinking_level"; thinkingLevel: string }
   | { type: "set_active_cwd"; cwd: string }
@@ -160,6 +163,7 @@ const initialState: AppState = {
   model: { model: DEFAULT_MODEL, thinkingLevel: "high" },
   config: null,
   models: [DEFAULT_MODEL_SUMMARY],
+  skills: [],
   activeCwd: null,
   conversationTouchedAt: 0,
   projectTouchedAt: 0,
@@ -320,6 +324,8 @@ function reducer(state: AppState, action: Action): AppState {
         model: { model, thinkingLevel },
       };
     }
+    case "set_skills":
+      return { ...state, skills: action.skills };
     case "set_model": {
       const summary = state.models.find(
         (m) => m.provider === action.model.provider && m.id === action.model.modelId,
@@ -417,6 +423,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
   }, [dispatch]);
+
+  // Skills come from ~/.flown/skills (+ <cwd>/.claude/skills). Refetched when
+  // the active cwd changes so project-local skills surface in the menu.
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .skills(state.activeCwd ?? undefined)
+      .then((skills) => {
+        if (!cancelled) dispatch({ type: "set_skills", skills });
+      })
+      .catch((e) => console.warn("load skills failed", e));
+    return () => {
+      cancelled = true;
+    };
+  }, [dispatch, state.activeCwd]);
 
   // Apply the user's theme preference to <html data-theme>. "auto" follows
   // prefers-color-scheme and re-applies live when the OS theme changes; the

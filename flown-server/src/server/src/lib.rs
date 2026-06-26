@@ -50,6 +50,7 @@ pub async fn start_backend(config: BackendConfig) -> Result<()> {
         .route("/api/config", get(routes::runtime_config))
         .route("/api/providers", get(routes::providers))
         .route("/api/models", get(routes::models))
+        .route("/api/skills", get(routes::list_skills))
         .route("/api/projects", get(routes::list_projects))
         .route("/api/projects/ensure", post(routes::ensure_project))
         .route(
