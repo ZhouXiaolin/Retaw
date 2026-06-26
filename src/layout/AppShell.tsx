@@ -1,0 +1,129 @@
+// AppShell: sidebar + main region. The main region has two layouts:
+//   - empty state: a centered PromptBox over a quiet greeting
+//   - conversation: the PromptBox docks to the bottom and a ChatView fills the
+//     space above it
+// The PromptBox uses framer-motion `layout` so it animates between the two.
+import { motion } from "framer-motion";
+import { useTranslation } from "react-i18next";
+import { useCallback } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { Sidebar } from "./Sidebar";
+import { PromptBox } from "../features/promptbox/PromptBox";
+import { ChatView } from "../features/chat/ChatView";
+import { useChat } from "../features/chat/useChat";
+import { useConversationHistory } from "../features/chat/useConversationHistory";
+import { SettingsOverlay } from "../features/settings/SettingsOverlay";
+import { useApp } from "../store/app";
+import { api } from "../lib/api";
+
+export function AppShell() {
+  const { t } = useTranslation();
+  const { state, dispatch } = useApp();
+
+  const pickDirectory = useCallback(async () => {
+    try {
+      const selected = await open({ directory: true, multiple: false });
+      if (typeof selected !== "string" || !selected.trim()) return;
+
+      const cwd = selected.trim();
+      // Ensure the project exists for this cwd (creating + persisting to
+      // projects.json) so a later send lands in the right project, and so the
+      // sidebar can list it.
+      const project = await api.ensureProject(cwd).catch((e) => {
+        console.warn("ensure project failed", e);
+        return null;
+      });
+      dispatch({ type: "set_active_cwd", cwd });
+      if (project) {
+        dispatch({ type: "touch_projects" });
+        if (state.projectId && state.projectId !== project.id) {
+          await api.updateProject(state.projectId, { cwd }).catch((e) => {
+            console.warn("update project cwd failed", e);
+          });
+        }
+      }
+    } catch (e) {
+      console.warn("pick directory failed", e);
+    }
+  }, [dispatch, state.projectId]);
+
+  const { send, stop } = useChat({ onNeedDirectory: pickDirectory });
+  // Reload the transcript whenever the active conversation changes (incl.
+  // switching back to one whose turn streamed in the background).
+  useConversationHistory();
+  const hasConversation = !!state.activeCwd;
+  const currentModel = state.models.find(
+    (m) =>
+      m.provider === state.model.model?.provider &&
+      m.id === state.model.model?.modelId,
+  );
+
+  // Common status props (static defaults for context/git until wired to live
+  // harness usage data). Model/thinking are driven from ~/.flown/config.json.
+  const statusProps = {
+    busy: state.streaming,
+    onStop: stop,
+    cwd: state.activeCwd ?? undefined,
+    gitBranch: state.activeCwd ? "master" : undefined,
+    contextPct: 2.1,
+    contextWindow: currentModel?.contextWindow ?? 1_000_000,
+    onPickDirectory: pickDirectory,
+  };
+
+  return (
+    <div className="flex h-full w-full overflow-hidden bg-[var(--color-canvas)]">
+      <Sidebar />
+
+      <main className="relative flex h-full flex-1 flex-col">
+        {hasConversation ? (
+          <>
+            <div className="flex-1 overflow-hidden">
+              <ChatView />
+            </div>
+            <motion.div
+              layout
+              className="shrink-0 px-6 pb-[1.625rem] pt-2"
+              transition={{ type: "spring", stiffness: 380, damping: 32 }}
+            >
+              <div className="mx-auto w-full max-w-3xl">
+                <PromptBox
+                  onSend={send}
+                  popoverPlacement="above"
+                  {...statusProps}
+                />
+              </div>
+            </motion.div>
+          </>
+        ) : (
+          <div className="flex h-full flex-col items-center justify-center px-6">
+            <motion.h1
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.4 }}
+              className="font-display mb-1 text-center text-[36px] leading-tight text-[var(--color-ink)]"
+            >
+              {t("empty.greeting")}
+            </motion.h1>
+            <motion.p
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ delay: 0.1, duration: 0.4 }}
+              className="mb-8 text-[14px] text-[var(--color-muted)]"
+            >
+              {t("prompt.placeholder")}
+            </motion.p>
+            <motion.div
+              layout
+              className="w-full max-w-2xl"
+              transition={{ type: "spring", stiffness: 380, damping: 32 }}
+            >
+              <PromptBox onSend={send} autoFocus {...statusProps} />
+            </motion.div>
+          </div>
+        )}
+      </main>
+
+      <SettingsOverlay />
+    </div>
+  );
+}

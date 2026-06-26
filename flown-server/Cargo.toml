@@ -1,0 +1,69 @@
+[workspace]
+resolver = "2"
+members = ["src/ai", "src/agent", "src/server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+# ── Workspace dependencies ──────────────────────────────────────────────
+# Versions pinned to crates present in the local cargo registry cache so the
+# workspace resolves offline. flown-server's two crates reference these via
+# `{ workspace = true }`.
+[workspace.dependencies]
+
+# Async runtime / streams
+futures = { version = "0.3.31", features = ["std"] }
+futures-timer = "3.0.4"
+async-stream = "0.3.6"
+async-trait = "0.1.89"
+tokio = { version = "1.49", features = ["net", "rt-multi-thread", "macros", "process", "fs", "io-util", "time", "sync", "signal"] }
+
+# HTTP client (flown-ai providers). reqwest-eventsource 0.6.0 requires
+# reqwest 0.12 with the `stream` feature; we add `json` + `rustls-tls` for
+# the provider implementations and TLS without a native-openssl dependency.
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip"] }
+reqwest-eventsource = "0.6.0"
+eventsource-stream = "0.2.3"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "0.8.22"
+yaml_serde = "0.10.4"
+base64 = "0.22"
+unicode-normalization = "0.1"
+similar = "3.1.1"
+
+# Concurrency primitives
+flume = "0.11.1"
+parking_lot = "0.12.5"
+once_cell = "1.21.3"
+
+# Time / ids / regex
+chrono = { version = "0.4.44", features = ["serde"] }
+uuid = { version = "1.20", features = ["v4", "v7"] }
+regex = "1.12"
+
+# Error handling / logging
+anyhow = "1"
+thiserror = "1"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+# HTTP server (flown-server crate)
+axum = { version = "0.8", features = ["json", "tokio", "macros"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["cors"] }
+dirs = "6.0.0"
+
+# TypeScript bindings generation (flown-server → frontend DTOs)
+ts-rs = { version = "11", features = ["serde-compat", "serde-json-impl"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

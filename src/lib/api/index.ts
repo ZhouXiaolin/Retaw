@@ -1,0 +1,132 @@
+// Axios client + typed wrappers for the flown-server REST API.
+// The base URL is empty in dev (Vite proxies /api → 127.0.0.1:47821) and in
+// the Tauri build we rely on the same proxy via a relative path; if needed the
+// BASE_URL can be overridden with VITE_API_BASE.
+//
+// All wire types come from `./bindings`, generated from the Rust DTOs by ts-rs
+// (`bun run gen:types`). A few aliases below bridge the generated names
+// (carrying a `Dto` suffix / `Response` suffix) to the names the rest of the
+// frontend already uses.
+import axios from "axios";
+import type {
+  ConversationDto,
+  ConversationHistoryResponse,
+  ConversationListResponse,
+  CreateConversationRequest,
+  EnsureProjectRequest,
+  HealthResponse,
+  HistoryMessageDto,
+  ModelListResponse,
+  ModelRef,
+  ModelSummary,
+  ProjectDto,
+  ProjectListResponse,
+  PromptRequest,
+  ProviderListResponse,
+  RuntimeConfigResponse,
+  SseEvent,
+  UpdateProjectRequest,
+} from "./bindings";
+
+// Re-export every generated type so consumers import from "../lib/api".
+export type {
+  ConversationHistoryResponse,
+  ConversationListResponse,
+  CreateConversationRequest,
+  EnsureProjectRequest,
+  HealthResponse,
+  HistoryMessageDto,
+  ModelListResponse,
+  ModelRef,
+  ModelSummary,
+  ProjectListResponse,
+  PromptRequest,
+  ProviderListResponse,
+  SseEvent,
+  UpdateProjectRequest,
+};
+
+// ── Aliases (generated name → frontend name) ────────────────────────────
+// Bridge the `Dto`/`Response` suffixes to the short names consumer files
+// already use. ConfiguredProvider keeps its generated field shape.
+export type { ConfiguredProvider } from "./bindings";
+export type Project = ProjectDto;
+export type Conversation = ConversationDto;
+export type RuntimeConfig = RuntimeConfigResponse;
+
+// Also re-export the raw DTOs for callers that prefer the exact wire name.
+export type { ConversationDto, ProjectDto, RuntimeConfigResponse };
+
+export const BASE_URL = import.meta.env.VITE_API_BASE ?? "";
+
+export const http = axios.create({
+  baseURL: BASE_URL,
+  headers: { "Content-Type": "application/json" },
+});
+
+// ── API ─────────────────────────────────────────────────────────────────
+
+export const api = {
+  health: () => http.get<HealthResponse>("/api/health"),
+
+  config: () => http.get<RuntimeConfig>("/api/config").then((r) => r.data),
+
+  providers: () =>
+    http.get<ProviderListResponse>("/api/providers").then((r) => r.data.providers),
+
+  models: (provider: string) =>
+    http
+      .get<ModelListResponse>(`/api/models`, {
+        params: { provider },
+      })
+      .then((r) => r.data.models),
+
+  listProjects: () =>
+    http.get<ProjectListResponse>("/api/projects").then((r) => r.data.projects),
+
+  ensureProject: (cwd: string) =>
+    http
+      .post<Project>("/api/projects/ensure", {
+        cwd,
+      } satisfies EnsureProjectRequest)
+      .then((r) => r.data),
+
+  updateProject: (id: string, patch: UpdateProjectRequest) =>
+    http.patch<Project>(`/api/projects/${id}`, patch).then((r) => r.data),
+
+  deleteProject: (id: string) => http.delete(`/api/projects/${id}`),
+
+  listConversations: (projectId: string) =>
+    http
+      .get<ConversationListResponse>(
+        `/api/projects/${projectId}/conversations`,
+      )
+      .then((r) => r.data.conversations),
+
+  createConversation: (projectId: string, id?: string) =>
+    http
+      .post<Conversation>(
+        `/api/projects/${projectId}/conversations`,
+        id === undefined ? {} : { id },
+      )
+      .then((r) => r.data),
+
+  getConversation: (projectId: string, convId: string) =>
+    http
+      .get(`/api/projects/${projectId}/conversations/${convId}`)
+      .then((r) => r.data),
+
+  getConversationHistory: (projectId: string, convId: string) =>
+    http
+      .get<ConversationHistoryResponse>(
+        `/api/projects/${projectId}/conversations/${convId}`,
+      )
+      .then((r) => r.data),
+
+  abort: (projectId: string, convId: string) =>
+    http.post(`/api/projects/${projectId}/conversations/${convId}/abort`),
+};
+
+// Build the SSE prompt URL (used by the fetch-based streamer in sse.ts).
+export const promptUrl = (projectId: string, convId: string) =>
+  `${BASE_URL}/api/projects/${projectId}/conversations/${convId}/prompt`;
