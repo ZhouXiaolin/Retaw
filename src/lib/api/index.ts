@@ -9,6 +9,7 @@
 // frontend already uses.
 import axios from "axios";
 import type {
+  BranchTreeResponse,
   ConversationDto,
   ConversationHistoryResponse,
   ConversationListResponse,
@@ -24,13 +25,16 @@ import type {
   PromptRequest,
   ProviderListResponse,
   RuntimeConfigResponse,
+  SetLeafRequest,
   SseEvent,
   SkillDto,
+  SkillListResponse,
   UpdateProjectRequest,
 } from "./bindings";
 
 // Re-export every generated type so consumers import from "../lib/api".
 export type {
+  BranchTreeResponse,
   ConversationHistoryResponse,
   ConversationListResponse,
   CreateConversationRequest,
@@ -43,6 +47,7 @@ export type {
   ProjectListResponse,
   PromptRequest,
   ProviderListResponse,
+  SetLeafRequest,
   SseEvent,
   SkillDto,
   UpdateProjectRequest,
@@ -51,10 +56,11 @@ export type {
 // ── Aliases (generated name → frontend name) ────────────────────────────
 // Bridge the `Dto`/`Response` suffixes to the short names consumer files
 // already use. ConfiguredProvider keeps its generated field shape.
-export type { ConfiguredProvider } from "./bindings";
+export type { ConfiguredProvider, BranchNodeDto, BranchRole } from "./bindings";
 export type Project = ProjectDto;
 export type Conversation = ConversationDto;
 export type RuntimeConfig = RuntimeConfigResponse;
+export type BranchTree = BranchTreeResponse;
 
 // Also re-export the raw DTOs for callers that prefer the exact wire name.
 export type { ConversationDto, ProjectDto, RuntimeConfigResponse };
@@ -87,8 +93,8 @@ export const api = {
   // cwd is given). Same source the system prompt's <available_skills> uses.
   skills: (cwd?: string) =>
     http
-      .get<SkillDto[]>("/api/skills", { params: cwd ? { cwd } : {} })
-      .then((r) => r.data),
+      .get<SkillListResponse>("/api/skills", { params: cwd ? { cwd } : {} })
+      .then((r) => r.data.skills),
 
   listProjects: () =>
     http.get<ProjectListResponse>("/api/projects").then((r) => r.data.projects),
@@ -134,6 +140,24 @@ export const api = {
 
   abort: (projectId: string, convId: string) =>
     http.post(`/api/projects/${projectId}/conversations/${convId}/abort`),
+
+  // Read the in-conversation branch tree: every message node, its children, the
+  // active leaf, and any branch names (Label entries) bound to fork points.
+  // Branches live inside a single conversation (the session tree), not across
+  // conversations.
+  branches: (projectId: string, convId: string) =>
+    http
+      .get<BranchTreeResponse>(`/api/projects/${projectId}/conversations/${convId}/branches`)
+      .then((r) => r.data),
+
+  // Switch the conversation's active branch to `leafId`. Optionally name the
+  // branch (stored as a Label on the leaf entry). This is the "commit branch"
+  // primitive — appending a Leaf entry persists the switch and survives reload.
+  setLeaf: (projectId: string, convId: string, req: SetLeafRequest) =>
+    http.post(
+      `/api/projects/${projectId}/conversations/${convId}/leaf`,
+      req satisfies SetLeafRequest,
+    ),
 };
 
 // Build the SSE prompt URL (used by the fetch-based streamer in sse.ts).

@@ -1,6 +1,7 @@
 // useChat: send a prompt to the backend and fold the SSE stream into the
 // shared app store. The stream is split into EntryKind-like transcript rows.
 import { useCallback, useRef } from "react";
+import { useTranslation } from "react-i18next";
 import { api } from "../../lib/api";
 import { streamPrompt, type SseEvent } from "../../lib/sse";
 import { useApp } from "../../store/app";
@@ -18,6 +19,7 @@ export interface UseChatOptions {
 
 export function useChat(options: UseChatOptions = {}) {
   const { state, dispatch } = useApp();
+  const { t } = useTranslation();
   const abortRef = useRef<AbortController | null>(null);
 
   // Keep the latest callback in a ref so `send`'s identity stays stable and
@@ -67,8 +69,45 @@ export function useChat(options: UseChatOptions = {}) {
         });
       }
 
-      // 1. Put the user's prompt on screen immediately.
-      dispatch({ type: "add_entry", entry: { id: uid(), kind: "user-message", text } });
+      // Branch preview commit: if the user clicked "branch from here", the chat
+      // was temporarily cropped to `branchFromEntryId`. The first message they
+      // now send commits the branch — we switch the active leaf server-side
+      // (to the fork point), then stream onto the new branch, where the new
+      // message becomes the branch's first node. We do NOT pass a label: at
+      // this moment the new message entry doesn't exist yet (it's created
+      // server-side during the turn), so any label could only be bound to the
+      // fork point — which would then echo the new message's text in the
+      // branch tree (e.g. both the fork and the new message read "什么鬼").
+      // The branch tree already shows each node's own message content first,
+      // so the new branch is naturally represented by its first message.
+      // Slash commands don't make a usable branch, so they cancel the preview.
+      const branchFromEntryId = state.branchFromEntryId;
+      const isSlashCommand = text.trimStart().startsWith("/");
+      if (branchFromEntryId && isSlashCommand) {
+        dispatch({ type: "cancel_branch_preview" });
+      }
+      if (branchFromEntryId && !isSlashCommand) {
+        try {
+          await api.setLeaf(projectId, conversationId, {
+            leafId: branchFromEntryId,
+          });
+        } catch (err) {
+          // The branch switch failed (e.g. conversation busy): bail out without
+          // streaming so the message isn't sent on the wrong branch. Restore
+          // the main view; the user can retry once the branch commits.
+          console.warn("commit branch failed", err);
+          dispatch({ type: "cancel_branch_preview" });
+          dispatch({ type: "end_assistant" });
+          return;
+        }
+      }
+
+      // 1. Put the user's prompt on screen immediately — except for slash
+      // commands, which are dispatched by the backend and shouldn't appear as
+      // a user bubble (their result surfaces as a system row instead).
+      if (!isSlashCommand) {
+        dispatch({ type: "add_entry", entry: { id: uid(), kind: "user-message", text } });
+      }
 
       // 2. Mark the response as streaming. Content rows are appended when their
       // first SSE delta arrives, preserving the server's event order.
@@ -126,6 +165,23 @@ export function useChat(options: UseChatOptions = {}) {
           case "tool_result":
             dispatch({ type: "add_tool_result", entry: toolResultEntry(e) });
             break;
+          case "compaction_start":
+            dispatch({
+              type: "add_entry",
+              entry: { id: uid(), kind: "system-message", text: t("compaction.starting") },
+            });
+            break;
+          case "compaction_done": {
+            const note =
+              e.tokensBefore > 0
+                ? `${t("compaction.done")} (${e.tokensBefore.toLocaleString()})`
+                : t("compaction.done");
+            dispatch({
+              type: "add_entry",
+              entry: { id: uid(), kind: "system-message", text: note },
+            });
+            break;
+          }
           case "error":
             dispatch({
               type: "add_entry",
@@ -159,10 +215,16 @@ export function useChat(options: UseChatOptions = {}) {
         }
         dispatch({ type: "end_assistant" });
       } finally {
+        // Whether the branch committed cleanly (agent_end), errored, or was
+        // aborted — clear any pending branch-preview backup so it can't later
+        // restore over the new branch's messages. No-op when not previewing.
+        if (branchFromEntryId && !isSlashCommand) {
+          dispatch({ type: "commit_branch" });
+        }
         abortRef.current = null;
       }
     },
-    [state, dispatch],
+    [state, dispatch, t],
   );
 
   const stop = useCallback(() => {

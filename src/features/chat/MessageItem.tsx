@@ -1,13 +1,15 @@
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Copy, GitBranch } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Markdown } from "../../components/Markdown";
-import type { ChatEntry } from "../../store/app";
+import { useAppOptional, type ChatEntry } from "../../store/app";
 import { DiffView } from "./DiffView";
 
 export const MessageItem = memo(function MessageItem({ entry }: { entry: ChatEntry }) {
   return (
     <div className="chat-entry-grid w-full">
       <EntryDot kind={entry.kind} />
-      <div className="min-w-0 pb-4">
+      <div className="min-w-0 pb-2">
         <EntryBody entry={entry} />
       </div>
     </div>
@@ -47,11 +49,27 @@ function EntryDot({ kind }: { kind: ChatEntry["kind"] }) {
 function EntryBody({ entry }: { entry: ChatEntry }) {
   switch (entry.kind) {
     case "user-message":
-    case "assistant-markdown":
       return entry.text ? (
         <Markdown streaming={entry.streaming}>{entry.text}</Markdown>
       ) : (
         <EmptyStreaming />
+      );
+    case "assistant-markdown":
+      return (
+        <>
+          {/* Only show the "…" placeholder while the row is actively streaming
+              (text is on its way). A finished-but-empty assistant row — which
+              can occur for thinking-only / tool-only turns before the store
+              prunes it — renders nothing instead of a stray "…". */}
+          {entry.text ? (
+            <Markdown streaming={entry.streaming}>{entry.text}</Markdown>
+          ) : entry.streaming ? (
+            <EmptyStreaming />
+          ) : null}
+          {/* Action row: hover-revealed copy + fork affordances. Hidden while
+              the row is still streaming (no final text / entry id yet). */}
+          {!entry.streaming && <AssistantActions entry={entry} />}
+        </>
       );
     case "thinking-message":
       return <ThinkingMessage text={entry.text} />;
@@ -72,6 +90,88 @@ function EntryBody({ entry }: { entry: ChatEntry }) {
         </div>
       );
   }
+}
+
+function AssistantActions({ entry }: { entry: ChatEntry }) {
+  // Optional so this row also renders in tests that mount MessageItem without
+  // an AppProvider; outside a provider the branch button is simply disabled.
+  const ctx = useAppOptional();
+  const state = ctx?.state;
+  const dispatch = ctx?.dispatch;
+  const { t } = useTranslation();
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  const onCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(entry.text);
+      setCopied(true);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard may be unavailable (e.g. insecure context); fail quietly.
+    }
+  };
+
+  // Branching requires a persisted server entry id + an active conversation.
+  // Live rows that haven't been reloaded from history have no entryId yet.
+  const canBranch =
+    !!entry.entryId && !!state?.projectId && !!state?.conversationId && !!dispatch;
+
+  // Start a *branch preview*: crop the chat to this entry (frontend only) and
+  // let the PromptBox wait for input. The next message the user sends both
+  // names and commits the branch (handled in useChat.send). Esc cancels.
+  const onBranch = () => {
+    if (!canBranch || !entry.entryId || !dispatch) return;
+    dispatch({ type: "start_branch_preview", fromEntryId: entry.entryId });
+  };
+
+  return (
+    <div className="mt-1.5 flex items-center justify-end gap-0.5">
+      <ActionButton
+        icon={copied ? <Check size={13} /> : <Copy size={13} />}
+        label={copied ? t("message.copied") : t("message.copy")}
+        onClick={onCopy}
+      />
+      <ActionButton
+        icon={<GitBranch size={13} />}
+        label={t("message.branch")}
+        disabled={!canBranch}
+        onClick={onBranch}
+      />
+    </div>
+  );
+}
+
+function ActionButton({
+  icon,
+  label,
+  onClick,
+  disabled,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  onClick?: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      title={label}
+      aria-label={label}
+      className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--color-muted-soft)] transition-colors hover:bg-[var(--color-surface-card)] hover:text-[var(--color-muted)] disabled:cursor-not-allowed disabled:opacity-40"
+    >
+      {icon}
+    </button>
+  );
 }
 
 function ThinkingMessage({ text }: { text: string }) {
@@ -100,7 +200,12 @@ function ThinkingMessage({ text }: { text: string }) {
       ref={scrollerRef}
       className="max-h-[calc(1.55em*5+1rem)] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-hairline-soft)] bg-[var(--color-surface-soft)] px-3 py-2 text-[13px] italic leading-relaxed text-[var(--color-muted-soft)]"
     >
-      <p className="whitespace-pre-wrap">{text || "…"}</p>
+      {/* While thinking content hasn't streamed yet (text === ""), render the
+          block but no placeholder glyph — showing "…" here appeared as a stray
+          "..." between the user turn and the first tool call, which read as an
+          unexplained artifact. The bordered block alone already signals
+          "thinking in progress". */}
+      <p className="whitespace-pre-wrap">{text}</p>
     </div>
   );
 }

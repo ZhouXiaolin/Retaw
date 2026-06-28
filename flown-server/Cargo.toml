@@ -1,6 +1,5 @@
 [workspace]
-resolver = "2"
-members = ["src/ai", "src/agent", "src/server"]
+members = ["src/ai", "src/agent", "src/brain", "src/server"]
 
 [workspace.package]
 version = "0.1.0"

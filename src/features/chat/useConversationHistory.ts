@@ -22,7 +22,13 @@ export function historyRowToEntries(
   switch (msg.role) {
     case "user":
       return [
-        { id: uid(), kind: "user-message", text: msg.text, createdAt: Date.now() },
+        {
+          id: uid(),
+          kind: "user-message",
+          text: msg.text,
+          createdAt: Date.now(),
+          entryId: msg.entryId,
+        },
       ];
     case "assistant": {
       const entries: ChatEntry[] = [];
@@ -32,14 +38,25 @@ export function historyRowToEntries(
           kind: "thinking-message",
           text: msg.thinking,
           createdAt: Date.now(),
+          entryId: msg.entryId,
         });
       }
-      entries.push({
-        id: uid(),
-        kind: "assistant-markdown",
-        text: msg.text,
-        createdAt: Date.now(),
-      });
+      // Only emit an assistant-markdown row when there's actual text. The
+      // backend marks an assistant message with an empty `text` when its
+      // content is only thinking + tool calls (no text block); pushing an empty
+      // markdown row here rendered a stray teal-dot row (with copy/fork
+      // buttons, since it's non-streaming) between the thinking block and the
+      // tool call. This mirrors the backend's `push_assistant` guard, which
+      // only emits an assistant row when text/thinking is non-empty.
+      if (msg.text) {
+        entries.push({
+          id: uid(),
+          kind: "assistant-markdown",
+          text: msg.text,
+          createdAt: Date.now(),
+          entryId: msg.entryId,
+        });
+      }
       return entries;
     }
     case "toolCall":
@@ -53,14 +70,15 @@ export function historyRowToEntries(
 
 export function useConversationHistory() {
   const { state, dispatch } = useApp();
-  // Track the last conversation we fetched so we don't refetch on unrelated
-  // re-renders (e.g. streaming deltas touching `state.messages`).
+  // Track the last conversation (and the touch counter value at fetch time) so
+  // we don't refetch on unrelated re-renders (e.g. streaming deltas touching
+  // `state.messages`).
   const loadedRef = useRef<string | null>(null);
   // Guard against a stale fetch clobbering a newer selection: only apply a
   // result if the active conversation hasn't moved on by the time it resolves.
   const activeRef = useRef<string | null>(null);
 
-  const { projectId, conversationId } = state;
+  const { projectId, conversationId, conversationTouchedAt } = state;
 
   useEffect(() => {
     if (!projectId || !conversationId) {
@@ -68,7 +86,11 @@ export function useConversationHistory() {
       activeRef.current = null;
       return;
     }
-    const key = `${projectId}:${conversationId}`;
+    // Re-fetch when the conversation changes OR when its server-side data may
+    // have changed (e.g. a branch was switched in the same conversation — the
+    // active leaf moved, so the cropped history is now different). Key on the
+    // touch counter so a branch switch forces a refresh.
+    const key = `${projectId}:${conversationId}:${conversationTouchedAt}`;
     if (loadedRef.current === key) return;
     loadedRef.current = key;
     activeRef.current = key;
@@ -81,9 +103,12 @@ export function useConversationHistory() {
         const homeDir = state.config?.homeDir;
         const entries = res.messages.flatMap((m) => historyRowToEntries(m, homeDir));
         dispatch({ type: "set_messages", messages: entries });
+        // Surface the backend's context-token estimate so the status-line
+        // context chip reflects real usage (and auto-compact pressure).
+        dispatch({ type: "set_context_tokens", tokens: res.contextTokens ?? null });
       })
       .catch((e) => {
-        if (!cancelled) console.warn("load conversation history failed", e);
+        if (cancelled) console.warn("load conversation history failed", e);
       });
 
     return () => {
@@ -91,5 +116,5 @@ export function useConversationHistory() {
     };
     // `state.config` is stable after first load; intentionally not a dep.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, conversationId, dispatch]);
+  }, [projectId, conversationId, conversationTouchedAt, dispatch]);
 }

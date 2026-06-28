@@ -12,6 +12,7 @@ import { PromptBox } from "../features/promptbox/PromptBox";
 import { ChatView } from "../features/chat/ChatView";
 import { useChat } from "../features/chat/useChat";
 import { useConversationHistory } from "../features/chat/useConversationHistory";
+import { BranchTreePanel } from "../features/branches/BranchTreePanel";
 import { SettingsOverlay } from "../features/settings/SettingsOverlay";
 import { useApp } from "../store/app";
 import { api } from "../lib/api";
@@ -58,15 +59,21 @@ export function AppShell() {
       m.id === state.model.model?.modelId,
   );
 
-  // Common status props (static defaults for context/git until wired to live
-  // harness usage data). Model/thinking are driven from ~/.flown/config.json.
+  // Common status props. Model/thinking are driven from ~/.flown/config.json;
+  // the context % comes from the backend's token estimate (set on history load
+  // and compaction), falling back to a tiny default before any turn runs.
+  const contextWindow = currentModel?.contextWindow ?? 1_000_000;
+  const contextPct =
+    state.contextTokens != null
+      ? Math.min(100, (state.contextTokens / contextWindow) * 100)
+      : undefined;
   const statusProps = {
     busy: state.streaming,
     onStop: stop,
     cwd: state.activeCwd ?? undefined,
     gitBranch: state.activeCwd ? "master" : undefined,
-    contextPct: 2.1,
-    contextWindow: currentModel?.contextWindow ?? 1_000_000,
+    contextPct,
+    contextWindow,
     onPickDirectory: pickDirectory,
   };
 
@@ -123,6 +130,8 @@ export function AppShell() {
         )}
       </main>
 
+      {/* Branch/fork tree drawer — overlays the main region's right edge. */}
+      <BranchTreePanel />
       <SettingsOverlay />
     </div>
   );

@@ -29,6 +29,12 @@ interface BaseEntry {
   createdAt?: number;
   contentIndex?: number;
   streaming?: boolean;
+  /**
+   * Server-side session entry id this row originated from (set when loaded
+   * from history; undefined for live-streamed rows until reload). Used by the
+   * message-level branch button to branch the conversation at an exact entry.
+   */
+  entryId?: string;
 }
 
 export type ChatEntry =
@@ -118,6 +124,24 @@ interface AppState {
   customProviders: CustomProvider[];
   /** Whether the Settings overlay is open. */
   settingsOpen: boolean;
+  /** Latest estimated token usage of the active conversation's context.
+   *  Surfaced from the conversation-history endpoint and updated on
+   *  compaction events so the status-line context chip reflects reality. */
+  contextTokens: number | null;
+  /** Whether the branch/fork tree panel is open. */
+  branchesOpen: boolean;
+  /**
+   * In-conversation branching: the server entry id the user clicked "branch" on.
+   * While set, the chat is *temporarily* cropped to that entry (the messages
+   * below it are hidden, but nothing is written to the backend yet) and the
+   * PromptBox waits for input. The first message sent becomes the branch name
+   * and commits the branch (POST /leaf). `null` = not in branch-preview mode.
+   *
+   * `branchPreviewBackup` holds the pre-crop messages so Esc can restore them
+   * without a refetch; it is cleared once the branch commits or cancels.
+   */
+  branchFromEntryId: string | null;
+  branchPreviewBackup: ChatEntry[] | null;
 }
 
 type Action =
@@ -125,6 +149,7 @@ type Action =
   | { type: "new_task" }
   | { type: "set_messages"; messages: ChatEntry[] }
   | { type: "add_entry"; entry: ChatEntry }
+  | { type: "set_context_tokens"; tokens: number | null }
   | { type: "start_response" }
   | { type: "start_assistant_content"; contentIndex: number }
   | { type: "append_assistant_delta"; contentIndex: number; delta: string }
@@ -147,7 +172,12 @@ type Action =
   | { type: "remove_custom_provider"; id: string }
   | { type: "set_provider_enabled"; id: string; enabled: boolean }
   | { type: "open_settings" }
-  | { type: "close_settings" };
+  | { type: "close_settings" }
+  | { type: "toggle_branches" }
+  | { type: "set_branches_open"; open: boolean }
+  | { type: "start_branch_preview"; fromEntryId: string }
+  | { type: "cancel_branch_preview" }
+  | { type: "commit_branch" };
 
 type DispatchAction = Action | StreamingDeltaAction;
 
@@ -178,6 +208,10 @@ const initialState: AppState = {
   },
   customProviders: [],
   settingsOpen: false,
+  contextTokens: null,
+  branchesOpen: false,
+  branchFromEntryId: null,
+  branchPreviewBackup: null,
 };
 
 function reducer(state: AppState, action: Action): AppState {
@@ -190,6 +224,9 @@ function reducer(state: AppState, action: Action): AppState {
         activeCwd: action.cwd ?? state.activeCwd,
         messages: [],
         streaming: false,
+        contextTokens: null,
+        branchFromEntryId: null,
+        branchPreviewBackup: null,
       };
     case "new_task":
       // Start a fresh, not-yet-persisted conversation: drop the current
@@ -201,30 +238,27 @@ function reducer(state: AppState, action: Action): AppState {
         conversationId: null,
         messages: [],
         streaming: false,
+        contextTokens: null,
+        branchFromEntryId: null,
+        branchPreviewBackup: null,
       };
     case "set_messages":
       return { ...state, messages: action.messages };
     case "add_entry":
       return { ...state, messages: [...state.messages, action.entry] };
+    case "set_context_tokens":
+      return { ...state, contextTokens: action.tokens };
     case "start_response":
       return { ...state, streaming: true };
-    case "start_assistant_content": {
-      const messages = [...state.messages];
-      const entry = messages[messages.length - 1];
-      if (entry?.kind === "assistant-markdown" && entry.contentIndex === action.contentIndex) {
-        messages[messages.length - 1] = { ...entry, streaming: true };
-      } else {
-        messages.push({
-          id: uid(),
-          kind: "assistant-markdown",
-          text: "",
-          createdAt: Date.now(),
-          contentIndex: action.contentIndex,
-          streaming: true,
-        });
-      }
-      return { ...state, streaming: true, messages };
-    }
+    case "start_assistant_content":
+      // A `text_start` doesn't carry any text yet. We intentionally do NOT
+      // create an assistant-markdown row here: turns whose assistant message is
+      // only thinking + tool calls can still emit a (empty) text_start, and a
+      // pre-created empty row would render as a stray teal-dot "…" placeholder.
+      // The row is created lazily on the first real delta below. This keeps the
+      // live order identical to the persisted/reload order produced by the
+      // backend (which only emits an assistant row when there is text).
+      return { ...state, streaming: true };
     case "append_assistant_delta": {
       const messages = [...state.messages];
       const index = messages.length - 1;
@@ -296,9 +330,14 @@ function reducer(state: AppState, action: Action): AppState {
     case "add_tool_result":
       return { ...state, messages: [...state.messages, action.entry] };
     case "end_assistant": {
-      const messages = state.messages.map((m) =>
-        m.streaming ? { ...m, streaming: false } : m,
-      );
+      const messages = state.messages
+        // Drop assistant-markdown rows that never received any text. These are
+        // created optimistically on a `text_start` (or a stray empty delta)
+        // for turns whose assistant message is only thinking + tool calls —
+        // leaving them in renders a stray teal-dot "…" placeholder between the
+        // thinking block and the tool call.
+        .filter((m) => !(m.kind === "assistant-markdown" && m.text.trim() === ""))
+        .map((m) => (m.streaming ? { ...m, streaming: false } : m));
       return { ...state, streaming: false, messages };
     }
     case "touch_conversation":
@@ -361,6 +400,45 @@ function reducer(state: AppState, action: Action): AppState {
       return { ...state, settingsOpen: true };
     case "close_settings":
       return { ...state, settingsOpen: false };
+    case "toggle_branches":
+      return { ...state, branchesOpen: !state.branchesOpen };
+    case "set_branches_open":
+      return { ...state, branchesOpen: action.open };
+    case "start_branch_preview": {
+      // Temporarily crop the chat to the clicked entry: keep everything up to
+      // and including it, hide the rest. The cropped tail is stashed in
+      // `branchPreviewBackup` so Esc can restore it without a refetch. Nothing
+      // is sent to the backend until the user actually sends a message.
+      const idx = state.messages.findIndex((m) => m.entryId === action.fromEntryId);
+      if (idx === -1) return state;
+      const kept = state.messages.slice(0, idx + 1);
+      // No-op if there's nothing below the branch point to crop.
+      if (kept.length === state.messages.length) return state;
+      return {
+        ...state,
+        branchFromEntryId: action.fromEntryId,
+        branchPreviewBackup: state.messages,
+        messages: kept,
+      };
+    }
+    case "cancel_branch_preview":
+      // Esc: restore the pre-crop messages and drop the preview state. Pure
+      // frontend — no backend branch was ever written.
+      return {
+        ...state,
+        branchFromEntryId: null,
+        branchPreviewBackup: null,
+        messages: state.branchPreviewBackup ?? state.messages,
+      };
+    case "commit_branch":
+      // The branch was committed server-side (leaf switched + label written)
+      // and the prompt streamed onto the new branch. Drop the backup; the live
+      // messages already reflect the new branch.
+      return {
+        ...state,
+        branchFromEntryId: null,
+        branchPreviewBackup: null,
+      };
     default:
       return state;
   }
@@ -466,6 +544,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Global Esc handler for branch-preview mode: pressing Esc cancels the
+  // temporary crop and restores the main branch (no backend write happened).
+  // Active only while a branch preview is in flight; otherwise Esc is left
+  // for other affordances (e.g. closing overlays).
+  useEffect(() => {
+    if (state.branchFromEntryId === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        dispatch({ type: "cancel_branch_preview" });
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [state.branchFromEntryId, dispatch]);
+
   const value = useMemo(() => ({ state, dispatch }), [state, dispatch]);
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
 }
@@ -474,6 +569,14 @@ export function useApp() {
   const ctx = useContext(AppCtx);
   if (!ctx) throw new Error("useApp must be used within AppProvider");
   return ctx;
+}
+
+/** Optional variant of {@link useApp} that returns `null` when no provider is
+ *  present. Used by components that are also rendered in isolation (e.g. the
+ *  streaming-render test mounts `MessageItem` without a provider): their
+ *  interactive affordances degrade to no-ops instead of throwing. */
+export function useAppOptional() {
+  return useContext(AppCtx);
 }
 
 function uid() {

@@ -758,6 +758,15 @@ impl AgentHarness {
             return Err(HarnessError::Busy(phase));
         }
 
+        // Auto-compact: if the current branch is over the context threshold,
+        // compress it *before* this turn starts. Doing it here (rather than
+        // inside transform_context) keeps the harness idle while compaction
+        // runs, avoiding re-entrancy — `compact()` manages its own phase.
+        // Non-fatal: a compaction failure just proceeds with the full context.
+        if let Err(e) = self.maybe_auto_compact().await {
+            tracing::warn!(target: "flown::harness", error = ?e, "auto-compact skipped");
+        }
+
         tracing::debug!(target: "flown::harness", text_len = text.len(), "prompt start");
         self.set_phase(AgentHarnessPhase::Turn);
         tracing::info!(target: "flown::harness", "harness prompt phase set to turn");
@@ -969,6 +978,41 @@ impl AgentHarness {
         self.set_phase(AgentHarnessPhase::Idle);
 
         result
+    }
+
+    /// Auto-compact gate, run at the start of each `prompt()`. Uses the same
+    /// heuristic as the manual `/compact` path: estimate the current branch's
+    /// token usage and, if it exceeds the model's context window minus the
+    /// reserve, run `compact(None)`. The summary is persisted as a `Compaction`
+    /// entry and folded into context by `build_session_context`, so the
+    /// subsequent turn sees a shrunk context. No-op (Ok) when compaction isn't
+    /// needed or is disabled.
+    async fn maybe_auto_compact(&self) -> Result<(), HarnessError> {
+        let settings = super::compaction::compaction::CompactionSettings::default();
+        if !settings.enabled {
+            return Ok(());
+        }
+
+        let context_window = self.model.read().context_window as u64;
+        let entries = self.session.get_branch(None).await;
+        let context_tokens = super::compaction::compaction::estimate_context_tokens(&entries);
+        if !super::compaction::compaction::should_compact(
+            context_tokens,
+            context_window,
+            &settings,
+        ) {
+            return Ok(());
+        }
+
+        tracing::info!(
+            target: "flown::harness",
+            context_tokens,
+            context_window,
+            "auto-compact threshold reached; compacting before next turn"
+        );
+        // `compact()` emits SessionBeforeCompact/SessionCompact, which the
+        // server's SSE bridge forwards as CompactionStart/Done events.
+        self.compact(None).await.map(|_| ())
     }
 
     async fn execute_compaction(

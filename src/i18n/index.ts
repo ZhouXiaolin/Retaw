@@ -32,6 +32,26 @@ const resources = {
         commandsLabel: "Commands",
         skillsLabel: "Skills",
       },
+      message: {
+        copy: "Copy",
+        copied: "Copied",
+        branch: "Branch from here",
+      },
+      branches: {
+        title: "Branches",
+        close: "Close branches panel",
+        open: "Toggle branch tree",
+        preview: "Branching",
+        previewHint: "Send a message to start the branch · Esc to cancel",
+        active: "active",
+        empty: "No branches yet.",
+        hint: "Click the branch button on any message to branch from there.",
+        main: "main",
+      },
+      compaction: {
+        starting: "Compacting…",
+        done: "Context compacted",
+      },
       settings: {
         title: "Settings",
         close: "Close",
@@ -128,6 +148,26 @@ const resources = {
         empty: "没有匹配的命令",
         commandsLabel: "命令",
         skillsLabel: "技能",
+      },
+      message: {
+        copy: "复制",
+        copied: "已复制",
+        branch: "从此处分支",
+      },
+      branches: {
+        title: "分支",
+        close: "关闭分支面板",
+        open: "切换分支树",
+        preview: "分支预览中",
+        previewHint: "发送消息以创建分支 · Esc 取消",
+        active: "当前",
+        empty: "暂无分支。",
+        hint: "在任意消息上点击分支按钮，可从该处创建分支。",
+        main: "主分支",
+      },
+      compaction: {
+        starting: "正在压缩…",
+        done: "上下文已压缩",
       },
       settings: {
         title: "设置",

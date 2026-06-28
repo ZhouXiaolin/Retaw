@@ -13,10 +13,11 @@
 //! hoists `type` aliases regardless.
 use flown_server::bridge::SseEvent;
 use flown_server::dto::{
-    ConfiguredProvider, ConversationDto, ConversationHistoryResponse, ConversationListResponse,
+    BranchNodeDto, BranchRole, BranchTreeResponse, CompactionInfoDto, ConfiguredProvider,
+    ConversationDto, ConversationHistoryResponse, ConversationListResponse,
     CreateConversationRequest, EnsureProjectRequest, HealthResponse, HistoryMessageDto,
     ModelListResponse, ModelRef, ModelSummary, ProjectDto, ProjectListResponse, PromptRequest,
-    ProviderListResponse, RuntimeConfigResponse, SkillDto, SkillListResponse,
+    ProviderListResponse, RuntimeConfigResponse, SetLeafRequest, SkillDto, SkillListResponse,
     UpdateProjectRequest,
 };
 use std::path::PathBuf;
@@ -49,10 +50,15 @@ fn export_bindings() {
         ConversationListResponse::decl(),
         ConversationHistoryResponse::decl(),
         HistoryMessageDto::decl(),
+        CompactionInfoDto::decl(),
+        BranchRole::decl(),
+        BranchNodeDto::decl(),
+        BranchTreeResponse::decl(),
         EnsureProjectRequest::decl(),
         UpdateProjectRequest::decl(),
         CreateConversationRequest::decl(),
         PromptRequest::decl(),
+        SetLeafRequest::decl(),
         HealthResponse::decl(),
         SseEvent::decl(),
     ] {

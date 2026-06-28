@@ -219,10 +219,14 @@ const Row = memo(function Row({ index, style, data }: ListChildComponentProps<Ro
 
   return (
     <div style={style}>
-      <div className="mx-auto w-full max-w-3xl px-6 py-8">
-        <div ref={rowRef}>
-          <MessageItem entry={entry} />
-        </div>
+      {/* The ref sits on the padding wrapper so the measured height INCLUDES
+          the row's vertical padding. Measuring only the inner MessageItem left
+          the row shorter than it actually rendered, so each row overflowed
+          into its neighbours and the later-rendered rows (higher in z-order)
+          swallowed the copy/fork buttons on earlier messages. Keep this ref on
+          the padded element whenever the padding changes. */}
+      <div ref={rowRef} className="mx-auto w-full max-w-3xl px-6 py-3">
+        <MessageItem entry={entry} />
       </div>
     </div>
   );

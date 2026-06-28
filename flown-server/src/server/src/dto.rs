@@ -131,9 +131,6 @@ pub struct ConversationDto {
     pub cwd: String,
     #[ts(optional)]
     pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub parent_session_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -182,21 +179,56 @@ pub struct ConversationHistoryResponse {
     pub id: String,
     pub project_id: String,
     pub messages: Vec<HistoryMessageDto>,
+    /// Latest compaction recorded on this branch, if any. Lets the frontend
+    /// show a compaction marker and a real context-usage chip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub compaction: Option<CompactionInfoDto>,
+    /// Estimated token usage of the current branch context (when known).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub context_tokens: Option<u32>,
+}
+
+/// Summary of a single compaction event, surfaced to the UI so it can render
+/// a "Compacted: N tokens" marker and track context pressure.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionInfoDto {
+    #[serde(rename = "tokensBefore")]
+    pub tokens_before: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+    #[serde(rename = "keptEntryId")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kept_entry_id: Option<String>,
 }
 
 /// One renderable transcript row. Tagged by `role` so the frontend can switch
-/// on it without a second discriminator.
+/// on it without a second discriminator. Each variant carries the server
+/// `entryId` of the `SessionTreeEntry` it came from so the fork button can
+/// branch the conversation at an exact message.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(tag = "role", rename_all = "camelCase")]
 pub enum HistoryMessageDto {
     User {
         text: String,
+        #[serde(rename = "entryId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        entry_id: Option<String>,
     },
     Assistant {
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         thinking: Option<String>,
+        #[serde(rename = "entryId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        entry_id: Option<String>,
     },
     ToolCall {
         #[serde(rename = "toolCallId")]
@@ -205,6 +237,10 @@ pub enum HistoryMessageDto {
         tool_name: String,
         #[ts(type = "unknown")]
         input: serde_json::Value,
+        #[serde(rename = "entryId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        entry_id: Option<String>,
     },
     ToolResult {
         #[serde(rename = "toolCallId")]
@@ -217,7 +253,81 @@ pub enum HistoryMessageDto {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional, type = "unknown")]
         details: Option<serde_json::Value>,
+        #[serde(rename = "entryId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        entry_id: Option<String>,
     },
+}
+
+// ── In-conversation branching ──────────────────────────────────────────────
+//
+// Branches live *inside* a single conversation, not across conversations. The
+// session tree (a parent/child graph of `SessionTreeEntry` persisted in the
+// JSONL) already supports this: a `leafId` pointer marks the active branch, and
+// `set_leaf_id` switches it by appending a `Leaf` entry (so it survives
+// reload). The DTOs below expose that tree to the UI for a git-style branch
+// panel.
+
+/// Coarse role of a tree node, for the branch panel to render an icon/preview
+/// without needing the full message payload.
+#[derive(Debug, Clone, Copy, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BranchRole {
+    User,
+    Assistant,
+    ToolCall,
+    ToolResult,
+    Other,
+}
+
+/// One node in the conversation's session tree. `children` carries the child
+/// entry ids so the UI can draw the branch graph locally; `is_branch_point`
+/// flags a fork (more than one child) which is where a real divergence lives.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchNodeDto {
+    #[serde(rename = "entryId")]
+    pub entry_id: String,
+    #[serde(rename = "parentId")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent_id: Option<String>,
+    pub role: BranchRole,
+    /// Short message preview for display (truncated text / tool name).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub preview: Option<String>,
+    pub children: Vec<String>,
+    /// True when this node has more than one child — a real branch fork.
+    pub is_branch_point: bool,
+}
+
+/// The whole in-conversation branch tree plus the active leaf and any
+/// human-readable branch names (from `Label` entries) bound to fork points.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchTreeResponse {
+    pub nodes: Vec<BranchNodeDto>,
+    #[serde(rename = "activeLeafId")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub active_leaf_id: Option<String>,
+    /// entryId → branch name. Absent entries have no explicit name.
+    #[serde(rename = "branchLabels")]
+    pub branch_labels: std::collections::HashMap<String, String>,
+}
+
+/// Switch the conversation's active branch to `leaf_id`. This is the "commit
+/// branch" primitive: appending a `Leaf` entry persists the new active branch
+/// and survives reload. A branch is represented in the tree by its own first
+/// message (the panel shows each node's own content), so there is no separate
+/// branch-name field here.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetLeafRequest {
+    #[serde(rename = "leafId")]
+    pub leaf_id: String,
 }
 
 // ── Health ──────────────────────────────────────────────────────────────
@@ -227,4 +337,145 @@ pub enum HistoryMessageDto {
 pub struct HealthResponse {
     pub status: &'static str,
     pub version: &'static str,
+}
+
+// ── Brain (flown-brain) ─────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainInfoDto {
+    pub dir: String,
+    pub projects: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatePageDto {
+    #[ts(optional)]
+    pub id: Option<String>,
+    pub title: String,
+    pub category: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(rename = "compiledTruth")]
+    pub compiled_truth: String,
+    #[ts(optional)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTruthDto {
+    pub body: String,
+    pub summary: String,
+    #[ts(optional)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AppendTimelineDto {
+    pub kind: String,
+    pub summary: String,
+    #[ts(optional)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub affects: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetTagsDto {
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateRootDto {
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineEntryDto {
+    pub time: String,
+    pub kind: String,
+    pub summary: String,
+    #[ts(optional)]
+    pub source: Option<String>,
+    pub affects: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PageDto {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub status: String,
+    pub tags: Vec<String>,
+    pub created: String,
+    pub updated: String,
+    #[serde(rename = "compiledTruth")]
+    pub compiled_truth: String,
+    pub timeline: Vec<TimelineEntryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSummaryDto {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub status: String,
+    pub tags: Vec<String>,
+    pub updated: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BrainIndexDto {
+    pub project: String,
+    pub pages: Vec<PageSummaryDto>,
+    #[serde(rename = "rootPages")]
+    pub root_pages: Vec<RootPageMetaDto>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RootPageDto {
+    pub slug: String,
+    pub title: String,
+    pub role: String,
+    pub updated: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RootPageMetaDto {
+    pub slug: String,
+    pub title: String,
+    pub updated: String,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LintLinksDto {
+    #[serde(rename = "brokenLinks")]
+    pub broken_links: Vec<BrokenLinkDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokenLinkDto {
+    #[serde(rename = "sourcePage")]
+    pub source_page: String,
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EnsureBrainResponse {
+    pub ok: bool,
 }

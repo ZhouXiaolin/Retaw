@@ -643,18 +643,14 @@ function DeferredHighlightedCode({
   className?: string;
   props: React.HTMLAttributes<HTMLElement>;
 }) {
-  const [highlighted, setHighlighted] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const frame = requestAnimationFrame(() => {
-      if (!cancelled) setHighlighted(highlightCode(raw, lang));
-    });
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(frame);
-    };
-  }, [raw, lang]);
+  // Highlight synchronously. An earlier version deferred this to a rAF to keep
+  // the initial paint cheap, but that made the code block's height change after
+  // mount — which in turn made react-window's row-height measurement (taken at
+  // mount) stale, so subsequent rows overlapped this one and swallowed the
+  // hover-action buttons on earlier messages. Highlighting is cheap (~4ms for
+  // a 400-line block) and cached, so doing it inline keeps the row's height
+  // stable from the first layout.
+  const highlighted = highlightCode(raw, lang);
 
   return (
     <code

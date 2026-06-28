@@ -99,6 +99,21 @@ pub enum SseEvent {
         role: String,
     },
     AgentEnd,
+    /// A compaction run is starting (manual `/compact` or auto-compact). Lets
+    /// the frontend show a "Compacting…" marker before the summary arrives.
+    CompactionStart,
+    /// A compaction run finished and a `Compaction` entry was persisted.
+    CompactionDone {
+        #[serde(rename = "tokensBefore")]
+        tokens_before: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary: Option<String>,
+        #[serde(rename = "keptEntryId")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        kept_entry_id: Option<String>,
+    },
     /// Non-fatal harness/turn error surfaced as an error assistant message.
     Error {
         message: String,
@@ -211,6 +226,30 @@ impl SseEvent {
             }],
             HarnessEvent::ToolCall { .. } => Vec::new(),
             HarnessEvent::ToolResult { .. } => Vec::new(),
+            HarnessEvent::SessionBeforeCompact { .. } => vec![SseEvent::CompactionStart],
+            HarnessEvent::SessionCompact { compaction_entry, .. } => {
+                if let Some(flown_agent::SessionTreeEntry::Compaction {
+                    tokens_before,
+                    summary,
+                    first_kept_entry_id,
+                    ..
+                }) = compaction_entry
+                {
+                    vec![SseEvent::CompactionDone {
+                        tokens_before: (*tokens_before).min(u32::MAX as u64) as u32,
+                        summary: Some(summary.clone()),
+                        kept_entry_id: Some(first_kept_entry_id.clone()),
+                    }]
+                } else {
+                    // Compaction produced no entry (e.g. nothing to compact);
+                    // surface a bare "done" so the UI marker resolves.
+                    vec![SseEvent::CompactionDone {
+                        tokens_before: 0,
+                        summary: None,
+                        kept_entry_id: None,
+                    }]
+                }
+            }
             HarnessEvent::AgentEnd { .. } => vec![SseEvent::AgentEnd],
             _ => Vec::new(),
         }

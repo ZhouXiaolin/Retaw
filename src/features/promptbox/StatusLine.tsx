@@ -142,6 +142,34 @@ export function StatusLine({
           <Chip label={`◫ ${ctx}`} />
         </>
       )}
+      {/* Toggle the branch/fork tree panel. Only relevant once a conversation
+          is active (the tree is per-project). */}
+      {state.conversationId && (
+        <>
+          <Rail />
+          <StatusButton
+            icon={<GitBranch size={12} />}
+            tone={state.branchesOpen ? "teal" : undefined}
+            ariaLabel={t("branches.open")}
+            onClick={() => dispatch({ type: "toggle_branches" })}
+          />
+        </>
+      )}
+      {/* Pure indicator (not clickable) shown while a branch preview is in
+          flight: the chat is temporarily cropped to the branch point and the
+          PromptBox is waiting for the message that will name + commit the
+          branch. Esc cancels it (handled in the store). */}
+      {state.branchFromEntryId && (
+        <>
+          <Rail />
+          <Chip
+            icon={<GitBranch size={12} />}
+            label={t("branches.preview")}
+            tone="teal"
+            title={t("branches.previewHint")}
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -335,15 +363,19 @@ function Chip({
   icon,
   label,
   title,
+  tone,
 }: {
   icon?: React.ReactNode;
   label?: string;
   title?: string;
+  tone?: "teal";
 }) {
+  const color = tone === "teal" ? "var(--color-accent-teal)" : undefined;
   return (
     <span
       title={title}
       className="inline-flex max-w-[220px] items-center gap-1 truncate px-1 py-0.5"
+      style={color ? { color } : undefined}
     >
       {icon}
       {label && <span className="truncate">{label}</span>}

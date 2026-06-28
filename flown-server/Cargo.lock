@@ -390,6 +390,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "flown-brain"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+ "yaml_serde",
+]
+
+[[package]]
 name = "flown-server"
 version = "0.1.0"
 dependencies = [
@@ -402,6 +418,7 @@ dependencies = [
  "dirs",
  "flown-agent",
  "flown-ai",
+ "flown-brain",
  "flume",
  "futures",
  "once_cell",

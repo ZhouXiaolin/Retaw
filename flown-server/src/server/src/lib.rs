@@ -18,9 +18,8 @@ pub use state::AppState;
 
 use anyhow::Result;
 use axum::Router;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use tower_http::cors::{Any, CorsLayer};
-
 /// Entry point spawned on the backend runtime. Builds app state and serves
 /// the router on the configured loopback address.
 pub async fn start_backend(config: BackendConfig) -> Result<()> {
@@ -70,9 +69,37 @@ pub async fn start_backend(config: BackendConfig) -> Result<()> {
             post(routes::prompt),
         )
         .route(
+            "/api/projects/{project_id}/conversations/{conv_id}/branches",
+            get(routes::get_branch_tree),
+        )
+        .route(
+            "/api/projects/{project_id}/conversations/{conv_id}/leaf",
+            post(routes::set_leaf),
+        )
+        .route(
             "/api/projects/{project_id}/conversations/{conv_id}/abort",
             post(routes::abort),
         )
+        // ── Brain routes ──
+        .route("/api/brain", get(routes::brain_info))
+        .route("/api/brain/ensure", post(routes::ensure_brain))
+        .route(
+            "/api/brain/pages",
+            get(routes::brain_list_pages).post(routes::brain_create_page),
+        )
+        .route(
+            "/api/brain/pages/{id}",
+            get(routes::brain_read_page).delete(routes::brain_archive_page),
+        )
+        .route("/api/brain/pages/{id}/truth", put(routes::brain_update_truth))
+        .route("/api/brain/pages/{id}/timeline", post(routes::brain_append_timeline))
+        .route("/api/brain/pages/{id}/tags", patch(routes::brain_set_tags))
+        .route(
+            "/api/brain/root/{slug}",
+            get(routes::brain_read_root).put(routes::brain_update_root),
+        )
+        .route("/api/brain/reindex", post(routes::brain_reindex))
+        .route("/api/brain/links", get(routes::brain_lint_links))
         .layer(cors)
         .with_state(state);
 

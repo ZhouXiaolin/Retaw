@@ -12,7 +12,7 @@ export type ConfiguredProvider = { id: string, type: string | null, baseUrl?: st
 
 export type ProjectDto = { id: string, name: string, cwd: string, createdAt: string, };
 
-export type ConversationDto = { id: string, createdAt: string, cwd: string, name?: string, parentSessionPath?: string, };
+export type ConversationDto = { id: string, createdAt: string, cwd: string, name?: string, };
 
 export type RuntimeConfigResponse = { agent: unknown, providers: Array<ConfiguredProvider>, models: Array<ModelSummary>, defaultModel: ModelRef | null, homeDir: string | null, };
 
@@ -26,9 +26,17 @@ export type ProjectListResponse = { projects: Array<ProjectDto>, };
 
 export type ConversationListResponse = { conversations: Array<ConversationDto>, };
 
-export type ConversationHistoryResponse = { id: string, projectId: string, messages: Array<HistoryMessageDto>, };
+export type ConversationHistoryResponse = { id: string, projectId: string, messages: Array<HistoryMessageDto>, compaction?: CompactionInfoDto, contextTokens?: number, };
 
-export type HistoryMessageDto = { "role": "user", text: string, } | { "role": "assistant", text: string, thinking?: string, } | { "role": "toolCall", toolCallId: string, toolName: string, input: unknown, } | { "role": "toolResult", toolCallId: string, toolName: string, isError: boolean, output: string, details?: unknown, };
+export type HistoryMessageDto = { "role": "user", text: string, entryId?: string, } | { "role": "assistant", text: string, thinking?: string, entryId?: string, } | { "role": "toolCall", toolCallId: string, toolName: string, input: unknown, entryId?: string, } | { "role": "toolResult", toolCallId: string, toolName: string, isError: boolean, output: string, details?: unknown, entryId?: string, };
+
+export type CompactionInfoDto = { tokensBefore: number, summary?: string, keptEntryId?: string, };
+
+export type BranchRole = "user" | "assistant" | "toolCall" | "toolResult" | "other";
+
+export type BranchNodeDto = { entryId: string, parentId?: string, role: BranchRole, preview?: string, children: Array<string>, isBranchPoint: boolean, };
+
+export type BranchTreeResponse = { nodes: Array<BranchNodeDto>, activeLeafId?: string, branchLabels: { [key in string]?: string }, };
 
 export type EnsureProjectRequest = { cwd: string, };
 
@@ -38,6 +46,8 @@ export type CreateConversationRequest = { id?: string, };
 
 export type PromptRequest = { text: string, model?: ModelRef, thinkingLevel?: string, };
 
+export type SetLeafRequest = { leafId: string, };
+
 export type HealthResponse = { status: string, version: string, };
 
-export type SseEvent = { "type": "message_start", role: string, text?: string, } | { "type": "text_start", contentIndex: number, } | { "type": "text_delta", contentIndex: number, delta: string, } | { "type": "text_end", contentIndex: number, content: string, } | { "type": "thinking_start", contentIndex: number, } | { "type": "thinking_delta", contentIndex: number, delta: string, } | { "type": "thinking_end", contentIndex: number, content: string, } | { "type": "tool_call_start", contentIndex: number, } | { "type": "tool_call_delta", contentIndex: number, delta: string, } | { "type": "tool_call_end", contentIndex: number, toolCallId: string, toolName: string, input?: unknown, } | { "type": "tool_call", toolCallId: string, toolName: string, input?: unknown, } | { "type": "tool_result", toolCallId: string, toolName: string, isError: boolean, output: string, details?: unknown, } | { "type": "message_end", role: string, } | { "type": "agent_end" } | { "type": "error", message: string, };
+export type SseEvent = { "type": "message_start", role: string, text?: string, } | { "type": "text_start", contentIndex: number, } | { "type": "text_delta", contentIndex: number, delta: string, } | { "type": "text_end", contentIndex: number, content: string, } | { "type": "thinking_start", contentIndex: number, } | { "type": "thinking_delta", contentIndex: number, delta: string, } | { "type": "thinking_end", contentIndex: number, content: string, } | { "type": "tool_call_start", contentIndex: number, } | { "type": "tool_call_delta", contentIndex: number, delta: string, } | { "type": "tool_call_end", contentIndex: number, toolCallId: string, toolName: string, input?: unknown, } | { "type": "tool_call", toolCallId: string, toolName: string, input?: unknown, } | { "type": "tool_result", toolCallId: string, toolName: string, isError: boolean, output: string, details?: unknown, } | { "type": "message_end", role: string, } | { "type": "agent_end" } | { "type": "compaction_start" } | { "type": "compaction_done", tokensBefore: number, summary?: string, keptEntryId?: string, } | { "type": "error", message: string, };

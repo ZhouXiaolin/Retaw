@@ -1,9 +1,6 @@
 //! Shared application state: project index + per-project session repos + a
-//! cache of live `AgentHarness` instances keyed by `(project_id, conv_id)`.
-//!
-//! Harness construction: open the session from the per-project jsonl repo,
-//! `session.build_context()` to recover messages/model/thinking/tools, then
-//! build an `AgentHarness` with the real execution env and API-key resolver.
+//! cache of live `AgentHarness` instances keyed by `(project_id, conv_id)`,
+//! plus the brain (flown-brain) for persistent project memory.
 use crate::api_key::get_api_key_and_headers;
 use crate::coding_core::{self, mcp::McpServerConfig};
 use crate::config::BackendConfig;
@@ -18,6 +15,7 @@ use flown_agent::{
 use flown_ai::{
     Model, ThinkingLevel, ToolResultContent, get_model, register_built_in_api_providers,
 };
+use flown_brain::BrainStore;
 use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,9 +32,8 @@ pub struct ConvKey {
 pub struct AppState {
     pub config: BackendConfig,
     pub project_store: Arc<ProjectStore>,
-    /// Base execution env for the backend process cwd. Per-project envs are
-    /// derived with `with_cwd` using each project's cwd.
     pub base_env: Arc<RealEnv>,
+    pub brain: Arc<BrainStore>,
     /// Live harnesses.
     harnesses: RwLock<HashMap<ConvKey, Arc<AgentHarness>>>,
 }
@@ -58,10 +55,12 @@ impl AppState {
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| ".".to_string()),
         ));
+        let brain = Arc::new(BrainStore::new(config.data_dir.join("brain")));
         Ok(Arc::new(Self {
             config,
             project_store,
             base_env,
+            brain,
             harnesses: RwLock::new(HashMap::new()),
         }))
     }
@@ -204,8 +203,9 @@ impl AppState {
         let config = self.load_flown_config();
         let context_files = coding_core::system_prompt::load_project_context_files(cwd);
         let skills = self.load_skills_raw(Some(cwd)).await;
+        let base_url = format!("http://{}:{}", self.config.host, self.config.port);
 
-        coding_core::system_prompt::build_system_prompt(
+        let mut prompt = coding_core::system_prompt::build_system_prompt(
             coding_core::system_prompt::BuildSystemPromptOptions {
                 cwd: cwd.to_string(),
                 context_files,
@@ -218,7 +218,52 @@ impl AppState {
                 ..Default::default()
             },
         )
-        .await
+        .await;
+
+        // Resolve project id from cwd — project store loads all records,
+        // and project id is stable across conversations.
+        let project_id = self
+            .project_store
+            .list()
+            .iter()
+            .find(|p| p.cwd == cwd)
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| cwd.rsplit('/').next().unwrap_or("default").to_string());
+
+        // Inject brain awareness: the agent has a persistent memory layer
+        // (the "brain") accessible through the flown-server REST API.
+        prompt.push_str(&format!(
+            "\n\n\
+## Project Brain (persistent memory)\n\n\
+This project has a **brain** — a persistent memory layer at \
+`~/.flown/brain/{project_id}/`. The brain stores durable decisions, \
+requirements, constraints, and architecture knowledge as Markdown pages.\n\n\
+Use it proactively: when a decision, requirement, constraint, or insight \
+surfaces, write it to the brain. Before designing or implementing, read \
+the brain to recall what was already decided.\n\n\
+Brain API endpoints (via `curl` to {base_url}):\n\n\
+- **List pages:**      `curl {base_url}/api/brain/pages?project={project_id}`\n\
+- **Read a page:**     `curl {base_url}/api/brain/pages/<page-id>?project={project_id}`\n\
+- **Create a page:**   `curl -X POST {base_url}/api/brain/pages?project={project_id} \\\n\
+  -H 'Content-Type: application/json' -d '{{\"id\": \"my-decision\", \\\n\
+  \"title\": \"My Decision\", \"category\": \"decision\", \\\n\
+  \"compiledTruth\": \"We chose X.\"}}'`\n\
+- **Update truth:**    `curl -X PUT {base_url}/api/brain/pages/<id>/truth?project={project_id} \\\n\
+  -H 'Content-Type: application/json' -d '{{\"body\": \"new truth\", \\\n\
+  \"summary\": \"why it changed\"}}'`\n\
+- **Append timeline:** `curl -X POST {base_url}/api/brain/pages/<id>/timeline?project={project_id} \\\n\
+  -H 'Content-Type: application/json' -d '{{\"kind\": \"evidence\", \\\n\
+  \"summary\": \"benchmark confirmed\"}}'`\n\
+- **Read root page:**  `curl {base_url}/api/brain/root/<slug>?project={project_id}`\\\n\
+  (slugs: background, architecture, flow, mindmap, stack, roadmap)\n\
+- **Archive a page:**  `curl -X DELETE {base_url}/api/brain/pages/<id>?project={project_id}`\n\n\
+Page categories: project, concept, decision, person, reference.\n\
+Lifecycle: `active`, `draft`, `archived`. Day-to-day, read only active pages.\n\
+Timeline is append-only; use `kind: reversal` when overturning a past conclusion.\n\
+Reference other pages with `[[page-id]]` in page content.\n"
+        ));
+
+        prompt
     }
 
     /// Resolve the skill scan roots: always `~/.flown/skills`, plus a

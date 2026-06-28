@@ -26,6 +26,22 @@ describe("historyRowToEntries", () => {
     expect(entries[1].text).toBe("answer");
   });
 
+  it("does not emit an (empty) assistant-markdown row for a thinking-only assistant message", () => {
+    // The backend marks an assistant message with empty `text` when its content
+    // is only thinking + tool calls (no text block). Such a row must map to a
+    // single thinking entry — emitting an empty markdown row would render a
+    // stray teal-dot placeholder (with copy/fork buttons) between the thinking
+    // block and the following tool call.
+    const msg: HistoryMessageDto = {
+      role: "assistant",
+      text: "",
+      thinking: "deciding to call a tool",
+    };
+    const entries = historyRowToEntries(msg);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].kind).toBe("thinking-message");
+  });
+
   it("maps a toolCall row to a tool entry that normalizes the tool name", () => {
     const msg: HistoryMessageDto = {
       role: "toolCall",
