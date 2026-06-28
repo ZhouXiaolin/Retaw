@@ -205,21 +205,6 @@ impl AppState {
         let skills = self.load_skills_raw(Some(cwd)).await;
         let base_url = format!("http://{}:{}", self.config.host, self.config.port);
 
-        let mut prompt = coding_core::system_prompt::build_system_prompt(
-            coding_core::system_prompt::BuildSystemPromptOptions {
-                cwd: cwd.to_string(),
-                context_files,
-                skills,
-                append_system_prompt: if config.system_prompt_extra.trim().is_empty() {
-                    None
-                } else {
-                    Some(config.system_prompt_extra)
-                },
-                ..Default::default()
-            },
-        )
-        .await;
-
         // Resolve project id from cwd — project store loads all records,
         // and project id is stable across conversations.
         let project_id = self
@@ -230,40 +215,23 @@ impl AppState {
             .map(|p| p.id.clone())
             .unwrap_or_else(|| cwd.rsplit('/').next().unwrap_or("default").to_string());
 
-        // Inject brain awareness: the agent has a persistent memory layer
-        // (the "brain") accessible through the flown-server REST API.
-        prompt.push_str(&format!(
-            "\n\n\
-## Project Brain (persistent memory)\n\n\
-This project has a **brain** — a persistent memory layer at \
-`~/.flown/brain/{project_id}/`. The brain stores durable decisions, \
-requirements, constraints, and architecture knowledge as Markdown pages.\n\n\
-Use it proactively: when a decision, requirement, constraint, or insight \
-surfaces, write it to the brain. Before designing or implementing, read \
-the brain to recall what was already decided.\n\n\
-Brain API endpoints (via `curl` to {base_url}):\n\n\
-- **List pages:**      `curl {base_url}/api/brain/pages?project={project_id}`\n\
-- **Read a page:**     `curl {base_url}/api/brain/pages/<page-id>?project={project_id}`\n\
-- **Create a page:**   `curl -X POST {base_url}/api/brain/pages?project={project_id} \\\n\
-  -H 'Content-Type: application/json' -d '{{\"id\": \"my-decision\", \\\n\
-  \"title\": \"My Decision\", \"category\": \"decision\", \\\n\
-  \"compiledTruth\": \"We chose X.\"}}'`\n\
-- **Update truth:**    `curl -X PUT {base_url}/api/brain/pages/<id>/truth?project={project_id} \\\n\
-  -H 'Content-Type: application/json' -d '{{\"body\": \"new truth\", \\\n\
-  \"summary\": \"why it changed\"}}'`\n\
-- **Append timeline:** `curl -X POST {base_url}/api/brain/pages/<id>/timeline?project={project_id} \\\n\
-  -H 'Content-Type: application/json' -d '{{\"kind\": \"evidence\", \\\n\
-  \"summary\": \"benchmark confirmed\"}}'`\n\
-- **Read root page:**  `curl {base_url}/api/brain/root/<slug>?project={project_id}`\\\n\
-  (slugs: background, architecture, flow, mindmap, stack, roadmap)\n\
-- **Archive a page:**  `curl -X DELETE {base_url}/api/brain/pages/<id>?project={project_id}`\n\n\
-Page categories: project, concept, decision, person, reference.\n\
-Lifecycle: `active`, `draft`, `archived`. Day-to-day, read only active pages.\n\
-Timeline is append-only; use `kind: reversal` when overturning a past conclusion.\n\
-Reference other pages with `[[page-id]]` in page content.\n"
-        ));
+        let brain_section = brain_protocol_section(&base_url, &project_id);
 
-        prompt
+        coding_core::system_prompt::build_system_prompt(
+            coding_core::system_prompt::BuildSystemPromptOptions {
+                cwd: cwd.to_string(),
+                context_files,
+                skills,
+                append_system_prompt: if config.system_prompt_extra.trim().is_empty() {
+                    None
+                } else {
+                    Some(config.system_prompt_extra)
+                },
+                brain_section: Some(brain_section),
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     /// Resolve the skill scan roots: always `~/.flown/skills`, plus a
@@ -399,6 +367,82 @@ fn home_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(std::path::PathBuf::from)
+}
+
+/// Render the **Project Brain protocol** section spliced into the system prompt.
+///
+/// flown-server is a memory-native runtime: it has no per-project `BRAIN.md` /
+/// `CLAUDE.md` / `AGENTS.md` file layer the way the file-based brain.md standard
+/// does. So this string *is* the read/write contract — it carries the protocol
+/// semantics (what belongs in the brain, the working rhythm, the data model), the
+/// "use it actively" directive (the analogue of the `brain wire` agent-config
+/// block), and the REST API reference. `base_url` is the loopback server address;
+/// `project_id` is this project's brain namespace.
+fn brain_protocol_section(base_url: &str, project_id: &str) -> String {
+    format!(
+        "## Project Brain — persistent memory\n\n\
+This project has a **brain**: a persistent memory layer at `~/.flown/brain/{project_id}/`. \
+It holds the project's durable knowledge — decisions, requirements, constraints, \
+architecture — as Markdown pages, read and written through the REST API below. \
+flown-server is memory-native, so this section *is* the read/write contract: there is no \
+per-project `BRAIN.md` to consult, and you reach the brain over `curl` to {base_url}.\n\n\
+The brain is not a passive archive you touch only when told. It is **this project's \
+persistent memory**, and using it is part of every task — across both discussion and code.\n\n\
+### Working rhythm\n\n\
+- **At the start — load the brain.** When a task lands, first read the brain: list pages, \
+then read the relevant ones before designing or coding. Don't work against a blank slate \
+when the brain already holds the answer.\n\
+- **In flight — capture as it surfaces, immediately.** The moment a decision, requirement, \
+constraint, or durable insight appears — in conversation or in code — write it to the brain \
+right then, via the write API. Proactively and immediately; don't batch it to \"later\" and \
+don't wait to be asked.\n\
+- **When you overturn a past conclusion** — append a `kind: reversal` timeline entry to the \
+relevant page, so the chain of evidence shows the change of mind.\n\n\
+### What belongs in the brain\n\n\
+The test: **will this still matter in six months, and is it hard to reconstruct from the \
+code itself?** Yes → write it into the brain. No → leave it in the code and the commit \
+message. Pure implementation details, and anything readable straight from the code and git \
+history, do not belong in the brain.\n\n\
+### Data model\n\n\
+**Root pages** — six fixed project-level pages (no timeline; history carried by git):\n\
+`background` · `architecture` · `flow` · `mindmap` · `stack` · `roadmap`. Rewrite one \
+wholesale when the project's overall positioning / architecture / stack / roadmap shifts.\n\n\
+**Pages** (`pages/*.md`) — incremental knowledge, one of five categories: \
+`project` · `concept` · `decision` · `person` · `reference`. Each page = \
+**compiled_truth** (a rewritable \"current best understanding\") + **timeline** (an \
+append-only chain of evidence). Rewrite compiled_truth and the write API appends a \
+`kind: decision` timeline entry in the same call — the understanding can never change \
+without a trace. Lifecycle status: `active` / `draft` / `archived`; day-to-day read only \
+`active` pages.\n\n\
+Reference other pages with `[[page-id]]`. Write the body in the user's working language; \
+keep technical identifiers (ids, slugs, field names, paths) verbatim. There is no validator \
+— correctness is guaranteed by the REST API being the only write path.\n\n\
+### Brain REST API (`B` = `{base_url}`, `P` = `{project_id}`)\n\n\
+All routes take `?project=P`. Pass JSON bodies with `-H 'Content-Type: application/json'`. \
+Fields are camelCase.\n\n\
+**Read:**\n\
+- List pages + root page index: `GET $B/api/brain/pages?project=$P`\n\
+- Read a page:            `GET $B/api/brain/pages/<id>?project=$P`\n\
+- Read a root page:       `GET $B/api/brain/root/<slug>?project=$P` \
+(slug ∈ background/architecture/flow/mindmap/stack/roadmap)\n\
+- Check links resolve:    `GET $B/api/brain/links?project=$P`\n\n\
+**Write** (every mutation is correct-by-construction):\n\
+- Create a page: `POST $B/api/brain/pages?project=$P` \
+`-d '{{\"id\":\"my-decision\",\"title\":\"My Decision\",\"category\":\"decision\",\"compiledTruth\":\"We chose X.\"}}'`\n\
+- Rewrite truth (+ timeline entry): `PUT $B/api/brain/pages/<id>/truth?project=$P` \
+`-d '{{\"body\":\"new truth\",\"summary\":\"why it changed\"}}'`\n\
+- Append timeline: `POST $B/api/brain/pages/<id>/timeline?project=$P` \
+`-d '{{\"kind\":\"evidence\",\"summary\":\"benchmark confirmed\"}}'` \
+(kind ∈ decision/evidence/reversal/note)\n\
+- Set tags:      `PATCH $B/api/brain/pages/<id>/tags?project=$P` `-d '{{\"tags\":[\"a\",\"b\"]}}'`\n\
+- Archive a page: `DELETE $B/api/brain/pages/<id>?project=$P`\n\
+- Rewrite a root page: `PUT $B/api/brain/root/<slug>?project=$P` `-d '{{\"body\":\"# Title …\"}}'`\n\
+- Rebuild index: `POST $B/api/brain/reindex?project=$P`\n\n\
+Use a shell helper to avoid repeating the base: \
+`B={base_url}; P={project_id}; curl \"$B/api/brain/pages?project=$P\"`.\n",
+        project_id = project_id,
+        base_url = base_url,
+    )
 }
 
 fn parse_thinking_level(s: &str) -> ThinkingLevel {

@@ -35,6 +35,11 @@ pub struct BuildSystemPromptOptions {
     pub cwd: String,
     pub context_files: Vec<ProjectContextFile>,
     pub skills: Vec<Skill>,
+    /// An already-rendered brain protocol section to splice in **after**
+    /// skills and **before** date/cwd. `None` adds nothing (no brain layer).
+    /// Kept as a pre-rendered string so the protocol text lives in one place
+    /// (`state.rs::brain_protocol_section`) rather than being assembled here.
+    pub brain_section: Option<String>,
 }
 
 impl Default for BuildSystemPromptOptions {
@@ -50,6 +55,7 @@ impl Default for BuildSystemPromptOptions {
                 .unwrap_or_else(|_| ".".to_string()),
             context_files: Vec::new(),
             skills: Vec::new(),
+            brain_section: None,
         }
     }
 }
@@ -75,6 +81,11 @@ pub async fn build_system_prompt(options: BuildSystemPromptOptions) -> String {
             prompt.push_str(&super::skills::format_skills_for_system_prompt(skills));
         }
 
+        if let Some(brain) = &options.brain_section {
+            prompt.push_str("\n\n");
+            prompt.push_str(brain);
+        }
+
         append_date_and_cwd(&mut prompt, &date, &prompt_cwd);
         prompt
     } else {
@@ -96,6 +107,11 @@ Project context may provide additional instructions below.",
 
         if !skills.is_empty() {
             prompt.push_str(&super::skills::format_skills_for_system_prompt(skills));
+        }
+
+        if let Some(brain) = &options.brain_section {
+            prompt.push_str("\n\n");
+            prompt.push_str(brain);
         }
 
         append_date_and_cwd(&mut prompt, &date, &prompt_cwd);
