@@ -17,6 +17,8 @@ import type {
   EnsureProjectRequest,
   HealthResponse,
   HistoryMessageDto,
+  McpServerDto,
+  McpServerListResponse,
   ModelListResponse,
   ModelRef,
   ModelSummary,
@@ -26,6 +28,8 @@ import type {
   ProviderListResponse,
   RuntimeConfigResponse,
   SetLeafRequest,
+  SetMcpServerDisabledRequest,
+  SetSkillEnabledRequest,
   SseEvent,
   SkillDto,
   SkillListResponse,
@@ -41,6 +45,7 @@ export type {
   EnsureProjectRequest,
   HealthResponse,
   HistoryMessageDto,
+  McpServerDto,
   ModelListResponse,
   ModelRef,
   ModelSummary,
@@ -90,11 +95,41 @@ export const api = {
       .then((r) => r.data.models),
 
   // Discoverable skills from ~/.flown/skills (+ <cwd>/.claude/skills when a
-  // cwd is given). Same source the system prompt's <available_skills> uses.
+  // cwd is given). Same source the system prompt's <available_skills> uses,
+  // tagged with the user's per-skill enable/disable toggle (Settings → Skills).
   skills: (cwd?: string) =>
     http
       .get<SkillListResponse>("/api/skills", { params: cwd ? { cwd } : {} })
       .then((r) => r.data.skills),
+
+  // Toggle a skill's enabled state (Settings → Skills). Rewrites
+  // skillsDisabled in ~/.flown/config.json and evicts cached harnesses so the
+  // change applies to the next turn's system prompt.
+  setSkillEnabled: (name: string, enabled: boolean) =>
+    http
+      .patch(`/api/skills/${encodeURIComponent(name)}`, {
+        enabled,
+      } satisfies SetSkillEnabledRequest)
+      .then((r) => r.data),
+
+  // Configured MCP servers with live connection state + the tools each
+  // connected server exposes. Lazily triggers the (heavy) MCP connect on the
+  // server side, so the first call may take a moment. Backs Settings → MCP.
+  mcpServers: () =>
+    http
+      .get<McpServerListResponse>("/api/mcp")
+      .then((r) => r.data.servers),
+
+  // Toggle an MCP server's enabled state (Settings → MCP). Disabling tears
+  // down the live client and removes the server's synthetic skill from the
+  // system prompt; enabling reconnects it. Persists
+  // mcpServers.<name>.disabled in ~/.flown/config.json.
+  setMcpServerDisabled: (name: string, enabled: boolean) =>
+    http
+      .patch(`/api/mcp/${encodeURIComponent(name)}`, {
+        enabled,
+      } satisfies SetMcpServerDisabledRequest)
+      .then((r) => r.data),
 
   listProjects: () =>
     http.get<ProjectListResponse>("/api/projects").then((r) => r.data.projects),

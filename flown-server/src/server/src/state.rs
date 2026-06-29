@@ -8,18 +8,14 @@ use crate::env::RealEnv;
 use crate::project::ProjectStore;
 use anyhow::{Context, Result};
 use flown_agent::{
-    AgentHarness, AgentHarnessOptions, AgentHarnessResources, AgentTool, AgentToolError,
-    AgentToolResult, JsonlSessionListOptions, JsonlSessionMetadata, JsonlSessionRepo, Session,
-    SessionRepo, SystemPromptConfig, ToolExecutionMode,
+    AgentHarness, AgentHarnessOptions, AgentHarnessResources, JsonlSessionListOptions,
+    JsonlSessionMetadata, JsonlSessionRepo, Session, SessionRepo, SystemPromptConfig,
 };
-use flown_ai::{
-    Model, ThinkingLevel, ToolResultContent, get_model, register_built_in_api_providers,
-};
+use flown_ai::{Model, ThinkingLevel, get_model, register_built_in_api_providers};
 use flown_brain::BrainStore;
 use parking_lot::RwLock;
-use serde::Deserialize;
-use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Live harness cache key.
@@ -36,14 +32,27 @@ pub struct AppState {
     pub brain: Arc<BrainStore>,
     /// Live harnesses.
     harnesses: RwLock<HashMap<ConvKey, Arc<AgentHarness>>>,
+    /// Global, shared MCP manager (lazy-connected). All harnesses' MCP
+    /// capabilities are surfaced as virtual skills and reached over the HTTP
+    /// bridge (`POST /api/mcp/{server}/call`) backed by this one instance, so
+    /// the (heavy) MCP child processes live for the lifetime of the server
+    /// rather than once per conversation.
+    pub(crate) mcp: Arc<tokio::sync::Mutex<coding_core::mcp::McpManager>>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 struct FlownConfig {
     #[serde(rename = "mcpServers")]
     mcp_servers: BTreeMap<String, McpServerConfig>,
     system_prompt_extra: String,
+    /// Per-skill disable overrides managed from Settings → Skills. Each entry
+    /// is a skill name (the `name` from its SKILL.md frontmatter, e.g.
+    /// `tdd`). A skill present here is hidden from the system-prompt
+    /// `<available_skills>` block and surfaced with `enabled: false` on the
+    /// skill list. Absent ⇒ enabled. Persisted as a set so order is irrelevant.
+    #[serde(rename = "skillsDisabled", default)]
+    skills_disabled: HashSet<String>,
 }
 
 impl AppState {
@@ -56,12 +65,20 @@ impl AppState {
                 .unwrap_or_else(|_| ".".to_string()),
         ));
         let brain = Arc::new(BrainStore::new(config.data_dir.join("brain")));
+        // Build the global MCP manager from config but do NOT connect here —
+        // MCP child processes are heavy and may not be needed at all.
+        // `ensure_connected` fires lazily on the first harness build / call.
+        let mcp_config = Self::load_flown_config_from(&config);
+        let mcp = Arc::new(tokio::sync::Mutex::new(coding_core::mcp::McpManager::new(
+            mcp_config.mcp_servers,
+        )));
         Ok(Arc::new(Self {
             config,
             project_store,
             base_env,
             brain,
             harnesses: RwLock::new(HashMap::new()),
+            mcp,
         }))
     }
 
@@ -194,8 +211,6 @@ impl AppState {
             follow_up_mode: None,
         };
         let harness = Arc::new(AgentHarness::new(options));
-        self.prepare_mcp_tools(harness.clone(), built_in_tools)
-            .await;
         Ok(harness)
     }
 
@@ -203,6 +218,10 @@ impl AppState {
         let config = self.load_flown_config();
         let context_files = coding_core::system_prompt::load_project_context_files(cwd);
         let skills = self.load_skills_raw(Some(cwd)).await;
+        // Honour per-skill toggles: skills the user disabled in Settings →
+        // Skills never reach the `<available_skills>` block. (MCP skills are
+        // always kept — their enable/disable lives in the MCP config itself.)
+        let skills = filter_enabled_skills(skills, &config.skills_disabled);
         let base_url = format!("http://{}:{}", self.config.host, self.config.port);
 
         // Resolve project id from cwd — project store loads all records,
@@ -256,64 +275,221 @@ impl AppState {
         dirs
     }
 
-    /// Load the raw skills from disk (same source as the system prompt). Errors
-    /// are non-fatal — a missing/unreadable dir just yields no skills.
+    /// Load the raw skills from disk (same source as the system prompt) and
+    /// merge in the synthetic MCP skills. Errors are non-fatal — a
+    /// missing/unreadable dir just yields no skills.
     async fn load_skills_raw(&self, cwd: Option<&str>) -> Vec<coding_core::skills::Skill> {
         let dirs = self.skills_dirs(cwd);
         let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
-        coding_core::skills::load_skills(&refs).await.unwrap_or_default()
+        let mut skills = coding_core::skills::load_skills(&refs)
+            .await
+            .unwrap_or_default();
+        skills.extend(self.synthetic_mcp_skills(&self.config.base_url()).await);
+        skills
     }
 
-    /// Public read-only view of available skills for the slash-command menu.
-    /// Unlike the system-prompt injection, this does **not** filter out skills
-    /// flagged `disable-model-invocation`: the user can still pick them
-    /// explicitly from the menu even if the model wouldn't auto-invoke them.
+    /// Public read-only view of available skills for the slash-command menu
+    /// and Settings → Skills. Unlike the system-prompt injection, this does
+    /// **not** filter out skills flagged `disable-model-invocation`: the user
+    /// can still pick them explicitly from the menu even if the model wouldn't
+    /// auto-invoke them. `enabled` reflects the Settings → Skills toggle.
+    ///
+    /// Synthetic `mcp-*` skills are **excluded** here — they are an artifact
+    /// of the MCP HTTP-bridge plumbing, not user-managed skills, and their
+    /// on/off lives on the MCP server card (Settings → MCP). Surfacing them
+    /// in both panels would double the management surface for one feature.
     pub async fn list_skills(&self, cwd: Option<&str>) -> Vec<crate::dto::SkillDto> {
+        let disabled = self.load_flown_config().skills_disabled;
         self.load_skills_raw(cwd)
             .await
             .into_iter()
+            .filter(|s| !is_synthetic_mcp_skill(&s.name))
             .map(|s| crate::dto::SkillDto {
+                enabled: !disabled.contains(&s.name),
                 name: s.name,
                 description: s.description,
             })
             .collect()
     }
 
-    async fn prepare_mcp_tools(&self, harness: Arc<AgentHarness>, built_in_tools: Vec<AgentTool>) {
-        let config = self.load_flown_config();
-        if config.mcp_servers.is_empty() {
-            return;
+    /// Toggle a skill's enabled state: rewrite the `skillsDisabled` set in
+    /// `~/.flown/config.json` and evict every cached harness so the next turn
+    /// rebuilds its system prompt against the new set. Returns the skill's
+    /// updated enabled state, or `None` when the skill name isn't known
+    /// (caller maps that to a 404).
+    pub async fn set_skill_enabled(
+        &self,
+        name: &str,
+        enabled: bool,
+    ) -> Result<Option<bool>, anyhow::Error> {
+        let mut config = self.load_flown_config();
+        // Refuse unknown skill names so a typo in the toggle can't silently
+        // persist a dangling entry.
+        let known = self
+            .load_skills_raw(None)
+            .await
+            .iter()
+            .any(|s| s.name == name);
+        if !known {
+            return Ok(None);
         }
-
-        let mut manager = coding_core::mcp::McpManager::new(config.mcp_servers);
-        manager.connect_all().await;
-        let manager = Arc::new(tokio::sync::Mutex::new(manager));
-        let tool_infos = {
-            let mgr = manager.lock().await;
-            mgr.tool_infos()
+        let changed = if enabled {
+            config.skills_disabled.remove(name)
+        } else {
+            !config.skills_disabled.insert(name.to_string())
         };
-        if tool_infos.is_empty() {
-            return;
+        if changed {
+            self.save_flown_config(&config)?;
+            // Evict every live harness so the toggle applies on the next prompt
+            // (system prompts are static per-harness, built once at open).
+            self.evict_all();
+        }
+        Ok(Some(enabled))
+    }
+
+    /// Toggle an MCP server's enabled state. This is the "real" home for
+    /// managing the synthetic `mcp-*` skills: disabling a server drops its
+    /// tools (and therefore its synthetic skill) from the system prompt,
+    /// whereas the per-skill toggle in Settings → Skills only applies to
+    /// file-based skills. Persists `disabled` in
+    /// `~/.flown/config.json` → `mcpServers.<name>.disabled`, flips the live
+    /// manager client (connect on enable / tear down on disable), and evicts
+    /// cached harnesses so the change shows up in the next turn's prompt.
+    ///
+    /// Returns the server's resulting enabled state, or `None` when the server
+    /// name isn't configured (caller maps that to a 404).
+    pub async fn set_mcp_server_disabled(
+        &self,
+        name: &str,
+        disabled: bool,
+    ) -> Result<Option<bool>, anyhow::Error> {
+        let mut config = self.load_flown_config();
+        let server_cfg = match config.mcp_servers.get_mut(name) {
+            Some(c) => c,
+            None => return Ok(None),
+        };
+        if server_cfg.disabled == disabled {
+            return Ok(Some(!disabled));
+        }
+        server_cfg.disabled = disabled;
+        self.save_flown_config(&config)?;
+
+        // Bring the live client in line with the new config.
+        {
+            let mut mgr = self.mcp.lock().await;
+            mgr.set_disabled(name, disabled).await?;
         }
 
-        let mut tools = built_in_tools;
-        tools.extend(
-            tool_infos
-                .into_iter()
-                .map(|info| mcp_agent_tool(info, manager.clone())),
-        );
-        let active_names = tools.iter().map(|t| t.name.clone()).collect();
-        if let Err(e) = harness.set_tools(tools, Some(active_names)).await {
-            tracing::warn!("failed to install MCP tools: {e}");
+        // Rebuild system prompts so the synthetic MCP skill appears/disappears.
+        self.evict_all();
+        Ok(Some(!disabled))
+    }
+
+    /// Synthesize one virtual skill per connected MCP server, so MCP
+    /// capabilities are discovered the same way file-based skills are (a single
+    /// line in `<available_skills>`, body read on demand) instead of each tool
+    /// permanently occupying context. Each skill is written to a real temp file
+    /// (so the `read` tool needs no changes) and instructs the agent to reach
+    /// the server over the HTTP bridge `POST {base_url}/api/mcp/{server}/call`.
+    ///
+    /// Connects the global manager lazily on the first call.
+    async fn synthetic_mcp_skills(&self, base_url: &str) -> Vec<coding_core::skills::Skill> {
+        let env: Arc<dyn flown_agent::ExecutionEnv> = self.base_env.clone();
+        let mut skills = Vec::new();
+
+        let groups = {
+            let mut mgr = self.mcp.lock().await;
+            if mgr.configs().is_empty() {
+                return skills;
+            }
+            mgr.ensure_connected().await;
+            mgr.tools_grouped_by_server()
+        };
+
+        for (server_name, tools) in groups {
+            let skill_name = sanitize_mcp_skill_name(&server_name);
+            let description = mcp_skill_description(&server_name, &tools);
+            let content = render_mcp_skill_body(
+                &skill_name,
+                &description,
+                &server_name,
+                &tools,
+                base_url,
+            );
+            let file_path = match env.create_temp_file(Some(&skill_name), Some(".md")).await {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!("failed to create temp skill file for {server_name}: {e}");
+                    continue;
+                }
+            };
+            if let Err(e) = env.write_file(&file_path, content.as_bytes()).await {
+                tracing::warn!("failed to write skill file for {server_name}: {e}");
+                continue;
+            }
+            skills.push(coding_core::skills::Skill {
+                name: skill_name,
+                description,
+                content,
+                file_path,
+                disable_model_invocation: None,
+            });
         }
+        skills
     }
 
     fn load_flown_config(&self) -> FlownConfig {
-        let path = self.config.data_dir.join("config.json");
+        Self::load_flown_config_from(&self.config)
+    }
+
+    /// Same as the instance method, but callable before `Self` exists
+    /// (used from `AppState::new` to seed the global MCP manager).
+    fn load_flown_config_from(config: &BackendConfig) -> FlownConfig {
+        let path = config.data_dir.join("config.json");
         std::fs::read_to_string(path)
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default()
+    }
+
+    /// Persist the full flown config back to `~/.flown/config.json`. We
+    /// round-trip through `serde_json::Value` so that any *other* keys the user
+    /// keeps in config.json (e.g. `agent`, `providers`) survive untouched — we
+    /// only rewrite the keys `FlownConfig` owns.
+    fn save_flown_config(&self, config: &FlownConfig) -> Result<(), anyhow::Error> {
+        let path = self.config.data_dir.join("config.json");
+        let existing = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string());
+        let mut root: serde_json::Value =
+            serde_json::from_str(&existing).unwrap_or_else(|_| serde_json::json!({}));
+        let obj = root.as_object_mut().ok_or_else(|| {
+            anyhow::anyhow!("config.json root is not an object; refusing to overwrite")
+        })?;
+
+        obj.insert(
+            "skillsDisabled".to_string(),
+            serde_json::to_value(&config.skills_disabled)?,
+        );
+        // Re-serialize mcpServers / system_prompt_extra too so a config that
+        // only ever had those keys keeps them after a save (no-op when unchanged).
+        obj.insert(
+            "mcpServers".to_string(),
+            serde_json::to_value(&config.mcp_servers)?,
+        );
+        obj.insert(
+            "system_prompt_extra".to_string(),
+            serde_json::Value::String(config.system_prompt_extra.clone()),
+        );
+
+        let pretty = serde_json::to_string_pretty(&root)?;
+        std::fs::write(&path, pretty)?;
+        Ok(())
+    }
+
+    /// Evict every cached harness. Used after a config change that affects the
+    /// system prompt (e.g. a skill toggle) so the next prompt rebuilds against
+    /// the new state.
+    fn evict_all(&self) {
+        self.harnesses.write().clear();
     }
 
     /// Drop a cached harness (e.g. after delete).
@@ -326,47 +502,173 @@ impl AppState {
     }
 }
 
-fn mcp_agent_tool(
-    info: coding_core::types::ToolInfo,
-    manager: Arc<tokio::sync::Mutex<coding_core::mcp::McpManager>>,
-) -> AgentTool {
-    let tool_name = info.name.clone();
-    AgentTool {
-        name: info.name,
-        label: info.label,
-        description: info.description,
-        parameters: info.input_schema,
-        execute: Arc::new(move |_id, args, _abort, _update| {
-            let manager = manager.clone();
-            let tool_name = tool_name.clone();
-            Box::pin(async move {
-                let result = {
-                    let mut mgr = manager.lock().await;
-                    mgr.call_tool(&tool_name, args).await
-                };
-                match result {
-                    Ok(output) => Ok(AgentToolResult {
-                        content: vec![ToolResultContent::Text(flown_ai::TextContent {
-                            content_type: "text".to_string(),
-                            text: output,
-                            text_signature: None,
-                        })],
-                        details: Value::Null,
-                        terminate: None,
-                    }),
-                    Err(e) => Err(AgentToolError::new(format!("MCP error: {e}"))),
-                }
-            })
-        }),
-        prepare_arguments: None,
-        execution_mode: Some(ToolExecutionMode::Sequential),
+/// Build a skill name from an MCP server name: `mcp-<sanitized>`.
+/// Skill names must be lowercase a-z / 0-9 / hyphens, no leading/trailing/
+/// consecutive hyphens (see `coding_core::skills::validate_name`). Anything
+/// outside that alphabet collapses to a single `-`, so e.g.
+/// `android-emulator` → `mcp-android-emulator`, `Foo Bar` → `mcp-foo-bar`.
+fn sanitize_mcp_skill_name(server_name: &str) -> String {
+    let sanitized: String = server_name
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    // Collapse runs of hyphens and trim the ends.
+    let collapsed = sanitized
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    format!("mcp-{}", if collapsed.is_empty() { "server" } else { &collapsed })
+}
+
+/// Compose the skill `description` — a When-to-Use trigger, since that single
+/// line in `<available_skills>` is what makes the model decide to read the body.
+/// We mine the tools' own descriptions for the capability signal (their first
+/// sentence is usually a crisp statement of what the tool does) and surface the
+/// tool names as concrete triggers. Kept under MAX_DESCRIPTION_LENGTH (1024).
+pub(crate) fn mcp_skill_description(
+    server_name: &str,
+    tools: &[coding_core::mcp::McpTool],
+) -> String {
+    // First sentence of each tool's description is the strongest signal.
+    let capabilities: Vec<String> = tools
+        .iter()
+        .filter_map(|t| t.description.as_deref())
+        .map(|d| d.split('.').next().unwrap_or(d).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(3)
+        .collect();
+    let capability_clause = if capabilities.is_empty() {
+        "exposes tools over MCP".to_string()
+    } else {
+        capabilities.join("; ")
+    };
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).take(8).collect();
+    let trigger = if names.is_empty() {
+        String::new()
+    } else {
+        format!(" Triggers on: {}.", names.join(", "))
+    };
+    format!(
+        "Use for the `{server_name}` MCP server — {capability_clause}.{trigger} \
+         Read this skill for the call syntax, then invoke the tools over HTTP."
+    )
+}
+
+/// Render a complete, valid `SKILL.md` for a synthetic MCP skill: YAML
+/// frontmatter (name + description matching the in-memory `Skill`) followed by
+/// the body (When to Use / Calling / Tools reference). The frontmatter is kept
+/// consistent with the `Skill` struct fields so the temp file is a faithful
+/// standalone skill, not an ad-hoc markdown blob.
+fn render_mcp_skill_body(
+    skill_name: &str,
+    description: &str,
+    server_name: &str,
+    tools: &[coding_core::mcp::McpTool],
+    base_url: &str,
+) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    // ── Frontmatter ──
+    let _ = writeln!(out, "---");
+    let _ = writeln!(out, "name: {skill_name}");
+    // Quote the description — it contains commas / colons that would break
+    // the naive single-line YAML parser in `parse_frontmatter`.
+    let _ = writeln!(out, "description: {description:?}");
+    let _ = writeln!(out, "allowed-tools:");
+    let _ = writeln!(out, "  - \"Bash(curl:*)\"");
+    let _ = writeln!(out, "  - \"Bash(jq:*)\"");
+    let _ = writeln!(out, "  - \"Read\"");
+    let _ = writeln!(out, "---\n");
+
+    // ── Title ──
+    let _ = writeln!(
+        out,
+        "# MCP server `{server_name}`\n\n\
+        This skill wraps the `{server_name}` MCP server (`codegraph serve --mcp`-style \
+        stdio server, reached here over the flown-server HTTP bridge). Its tools are \
+        invoked with `POST {base_url}/api/mcp/{server_name}/call`. The response body is \
+        the tool's text output, or `{{\"ok\":false,\"error\":\"...\"}}` on failure."
+    );
+
+    // ── When to Use ──
+    let _ = writeln!(out, "## When to Use\n");
+    let _ = writeln!(out, "{description}\n");
+    let _ = writeln!(
+        out,
+        "When the task needs any of the `{server_name}` capabilities listed below, read this \
+        file (you are here), then call the relevant tool over HTTP — do **not** try to run the \
+        MCP server yourself.\n"
+    );
+
+    // ── Calling a tool ──
+    let _ = writeln!(out, "## Calling a tool\n");
+    let _ = writeln!(
+        out,
+        "```sh\n\
+        curl -sS -X POST {base_url}/api/mcp/{server_name}/call \\\n\
+          -H 'Content-Type: application/json' \\\n\
+          -d '{{\"tool\":\"<tool_name>\",\"arguments\":{{...}}}}'\n\
+        ```\n"
+    );
+    let _ = writeln!(
+        out,
+        "`arguments` must match the tool's schema (see below). Pipe through `jq` to \
+        pull a field out of a large result. The full-name `mcp__{server_name}__<tool>` \
+        is **not** used here — pass the bare `<tool_name>`.\n"
+    );
+
+    // ── Tools reference ──
+    let _ = writeln!(out, "## Available tools ({})\n", tools.len());
+    for tool in tools {
+        let desc = tool.description.as_deref().unwrap_or("(no description)");
+        let _ = writeln!(out, "### `{}`\n\n{}\n", tool.name, desc);
+        if !tool.input_schema.is_null() {
+            let schema = serde_json::to_string_pretty(&tool.input_schema)
+                .unwrap_or_else(|_| tool.input_schema.to_string());
+            let _ = writeln!(out, "**Arguments:**\n```json\n{schema}\n```\n");
+        }
     }
+
+    out
 }
 
 fn home_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(std::path::PathBuf::from)
+}
+
+/// Drop skills the user disabled in Settings → Skills (by name) before they
+/// reach the system-prompt `<available_skills>` block. Synthetic MCP skills
+/// (`mcp-*`) are never disabled here — their lifecycle is owned by the MCP
+/// config (`disabled: true` on a server), so toggling one off removes it from
+/// the connected-tools set entirely.
+fn filter_enabled_skills(
+    skills: Vec<coding_core::skills::Skill>,
+    disabled: &HashSet<String>,
+) -> Vec<coding_core::skills::Skill> {
+    skills
+        .into_iter()
+        .filter(|s| !disabled.contains(&s.name))
+        .collect()
+}
+
+/// Whether a skill name is the synthetic wrapper generated for an MCP server
+/// (see `sanitize_mcp_skill_name` → `mcp-<sanitized>`). These are kept in the
+/// system-prompt path but hidden from Settings → Skills / the slash menu, since
+/// their on/off is owned by the MCP server card.
+fn is_synthetic_mcp_skill(name: &str) -> bool {
+    name.starts_with("mcp-")
 }
 
 /// Render the **Project Brain protocol** section spliced into the system prompt.
@@ -462,4 +764,57 @@ fn parse_thinking_level(s: &str) -> ThinkingLevel {
 fn session_session_id(session: &Session) -> String {
     // SessionMetadata is accessible via the storage trait's metadata().
     session.storage().metadata().id.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skill(name: &str) -> coding_core::skills::Skill {
+        coding_core::skills::Skill {
+            name: name.to_string(),
+            description: format!("desc for {name}"),
+            content: String::new(),
+            file_path: String::new(),
+            disable_model_invocation: None,
+        }
+    }
+
+    #[test]
+    fn filter_drops_disabled_skills() {
+        let skills = vec![skill("tdd"), skill("triage"), skill("grilling")];
+        let mut disabled = HashSet::new();
+        disabled.insert("triage".to_string());
+        let kept = filter_enabled_skills(skills, &disabled);
+        let names: Vec<&str> = kept.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["tdd", "grilling"]);
+    }
+
+    #[test]
+    fn filter_keeps_all_when_nothing_disabled() {
+        let skills = vec![skill("tdd"), skill("triage")];
+        let disabled = HashSet::new();
+        let kept = filter_enabled_skills(skills, &disabled);
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn flown_config_round_trips_skills_disabled() {
+        // skillsDisabled deserializes from a JSON array (serde's default for
+        // HashSet), so a config written by save_flown_config can be read back.
+        let raw = r#"{
+            "skillsDisabled": ["tdd", "grilling"],
+            "mcpServers": {},
+            "system_prompt_extra": ""
+        }"#;
+        let config: FlownConfig = serde_json::from_str(raw).expect("parse");
+        assert!(config.skills_disabled.contains("tdd"));
+        assert!(config.skills_disabled.contains("grilling"));
+        assert!(!config.skills_disabled.contains("triage"));
+
+        // And re-serializes back to an array.
+        let v = serde_json::to_value(&config.skills_disabled).unwrap();
+        let arr = v.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+    }
 }

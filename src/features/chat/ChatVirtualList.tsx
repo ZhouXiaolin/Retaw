@@ -177,6 +177,17 @@ export function ChatVirtualList({ entries }: ChatVirtualListProps) {
     };
   }, []);
 
+  // react-window renders its own outer scroller with inline overflow styles
+  // and exposes it via outerRef. Tag it with the chat's primary scrollbar
+  // treatment (Tier 1+ in index.css) — the only scroll surface in the whole
+  // app that earns full presence. The list creates/destroys this element as
+  // it mounts, so we sync the class here rather than passing a className the
+  // library would ignore. See index.css `.chat-scroller`.
+  useEffect(() => {
+    const outer = outerRef.current;
+    if (outer) outer.classList.add("chat-scroller");
+  });
+
   return (
     <div ref={setContainer} className="h-full w-full">
       {size.height > 0 && size.width > 0 ? (

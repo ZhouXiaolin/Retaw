@@ -75,18 +75,121 @@ pub struct ModelSummary {
 /// `.claude/skills`). Only the name + description are surfaced to the UI — the
 /// full body stays server-side (loaded on demand when the model invokes the
 /// skill). Same source of truth as the system-prompt `<available_skills>`
-/// block, exposed read-only for the slash-command menu.
+/// block, exposed for the slash-command menu and Settings → Skills.
+///
+/// `enabled` reflects the user's per-skill toggle (managed from Settings →
+/// Skills and persisted in `~/.flown/config.json` under `skillsDisabled`).
+/// Disabled skills stay pickable from the slash-command menu, but are dropped
+/// from the `<available_skills>` block the model sees when building a system
+/// prompt.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillDto {
     pub name: String,
     pub description: String,
+    pub enabled: bool,
+}
+
+/// Body for `PATCH /api/skills/{name}` — flip a skill's enabled state. The
+/// persisted `skillsDisabled` set in `~/.flown/config.json` is rewritten and
+/// the harness cache is evicted so the change takes effect on the next turn.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSkillEnabledRequest {
+    pub enabled: bool,
+}
+
+/// Body for `PATCH /api/mcp/{name}` — flip an MCP server's enabled state.
+/// Disabling tears down the live client and drops the server's synthetic skill
+/// from the system prompt; enabling reconnects it. Persists
+/// `mcpServers.<name>.disabled` in `~/.flown/config.json`. This is the
+/// management surface for the synthetic `mcp-*` skills (Settings → MCP), so
+/// they don't need a separate entry in Settings → Skills.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetMcpServerDisabledRequest {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillListResponse {
     pub skills: Vec<SkillDto>,
+}
+
+// ── MCP (virtual skills / HTTP bridge) ──────────────────────────────────
+
+/// Call a tool on an MCP server via the flown-server HTTP bridge
+/// (`POST /api/mcp/{server}/call`). The synthetic MCP skill instructs the
+/// agent to build this body and curl it.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpCallRequest {
+    /// MCP tool name (the raw name, no `mcp__server__` prefix).
+    pub tool: String,
+    /// Tool arguments, forwarded verbatim to the server as JSON-RPC params.
+    #[ts(type = "unknown")]
+    pub arguments: serde_json::Value,
+}
+
+/// Result of an MCP tool call. Always 200 with `ok: false` on failure so the
+/// caller (the agent reading curl output) gets a structured error rather than
+/// an HTTP status to interpret.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpCallResponse {
+    pub ok: bool,
+    /// Tool text output. Empty string when `ok` is false.
+    pub result: String,
+    /// Human-readable error message. Present only when `ok` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
+/// One tool exposed by a connected MCP server, surfaced read-only for the
+/// Settings panel. Only `name` + `description` are needed for display; the
+/// full JSON schema stays server-side (used when synthesizing the skill body).
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolDto {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+}
+
+/// A configured MCP server with its live connection state. `status` is the
+/// lowercased enum variant from `McpServerStatus` ("connected" |
+/// "disconnected" | "error"). `tools` is populated only when connected.
+/// `disabled` reflects the admin toggle in `mcpServers.<name>.disabled`
+/// (managed from Settings → MCP) — distinct from `status`: a disabled server
+/// still lists here (so the toggle can re-enable it) but reads as disconnected.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerDto {
+    pub name: String,
+    pub status: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// Raw config argument list as configured in `~/.flown/config.json`.
+    pub tool_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+    /// Tools exposed by this server. Empty unless `status == "connected"`.
+    pub tools: Vec<McpToolDto>,
+    /// Admin disabled flag from `mcpServers.<name>.disabled`. When true the
+    /// server is torn down (status reads "disconnected") and its synthetic
+    /// skill is absent from the system prompt.
+    pub disabled: bool,
+}
+
+/// Response for `GET /api/mcp` — every configured MCP server with live state.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerListResponse {
+    pub servers: Vec<McpServerDto>,
 }
 
 // ── Projects ────────────────────────────────────────────────────────────

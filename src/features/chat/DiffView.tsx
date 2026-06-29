@@ -16,7 +16,7 @@ export const DiffView = memo(function DiffView({
   const rows = useMemo(() => parseDiffRows(diff), [diff]);
 
   return (
-    <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-hairline)] bg-[var(--color-surface-soft)] py-2 font-mono text-[12px] leading-relaxed">
+    <div className="scrollbar-inset overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-hairline)] bg-[var(--color-surface-soft)] py-2 font-mono text-[12px] leading-relaxed">
       {rows.map((row, index) => (
         <div
           key={`${index}-${row.line}`}

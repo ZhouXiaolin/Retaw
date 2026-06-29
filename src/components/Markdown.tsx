@@ -126,7 +126,7 @@ const components: Components = {
   },
   pre({ children }) {
     return (
-      <pre className="my-3 overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-surface-dark-elevated)] bg-[var(--color-surface-dark)] p-4 text-[var(--color-on-dark)]">
+      <pre className="scrollbar-inset my-3 overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-surface-dark-elevated)] bg-[var(--color-surface-dark)] p-4 text-[var(--color-on-dark)]">
         {children}
       </pre>
     );
@@ -145,7 +145,7 @@ const components: Components = {
   },
   table({ children }) {
     return (
-      <div className="my-3 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-hairline)]">
+      <div className="scrollbar-inset my-3 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-hairline)]">
         <table className="min-w-full border-collapse text-left text-[14px]">{children}</table>
       </div>
     );
@@ -171,7 +171,7 @@ export const Markdown = memo(function Markdown({ children, streaming = false }: 
   const blocks = useMemo(() => splitMarkdownBlocks(children, streaming), [children, streaming]);
 
   return (
-    <div className="prose-retaw max-w-none text-[15px] leading-relaxed text-[var(--color-body)] [&>*:first-child]:mt-0 [&_p]:my-2 [&_ul]:my-2 [&_ol]:my-2 [&_li]:my-0.5 [&_h1]:mt-4 [&_h1]:mb-2 [&_h1]:font-display [&_h1]:text-[22px] [&_h2]:mt-4 [&_h2]:mb-2 [&_h2]:font-display [&_h2]:text-[18px] [&_h3]:mt-3 [&_h3]:mb-1 [&_h3]:font-display [&_h3]:text-[16px] [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--color-hairline)] [&_blockquote]:pl-3 [&_blockquote]:text-[var(--color-muted)] [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-2">
+    <div className="prose-retaw max-w-none text-[15px] leading-relaxed text-[var(--color-body)] [&>*:first-child]:mt-0 [&_p]:my-2 [&_ul]:my-2 [&_ol]:my-2 [&_li]:my-0.5 [&_h1]:mt-4 [&_h1]:mb-2 [&_h1]:font-display [&_h1]:text-[22px] [&_h2]:mt-4 [&_h2]:mb-2 [&_h2]:font-display [&_h2]:text-[18px] [&_h3]:mt-3 [&_h3]:mb-1 [&_h3]:font-display [&_h3]:text-[16px] [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--color-hairline)] [&_blockquote]:pl-3 [&_blockquote]:text-[var(--color-muted)] [&_.katex-display]:scrollbar-inset [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:py-2">
       {blocks.map((block, index) => {
         if (block.kind === "markdown") {
           const key = getCachedMarkdownKey(block.text, index);
@@ -299,7 +299,7 @@ function StreamingHighlightedCode({ code, lang }: { code: string; lang?: string 
   const tail = sliceAfterNewline(code, committed.newlines);
 
   return (
-    <pre className="streaming-code-block my-3 overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-surface-dark-elevated)] bg-[var(--color-surface-dark)] p-4 text-[var(--color-on-dark)]">
+    <pre className="streaming-code-block scrollbar-inset my-3 overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-surface-dark-elevated)] bg-[var(--color-surface-dark)] p-4 text-[var(--color-on-dark)]">
       <code className="block font-mono text-[13px] leading-relaxed">
         {lang ? <span className="streaming-code-lang">{lang}{"\n"}</span> : null}
         <span className="streaming-code-body" dangerouslySetInnerHTML={{ __html: committed.html }} />
@@ -487,7 +487,7 @@ function StreamingTable({ rows }: { rows: string[][] }) {
   const [header, ...body] = rows;
 
   return (
-    <div className="my-3 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-hairline)]">
+    <div className="scrollbar-inset my-3 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--color-hairline)]">
       <table className="min-w-full table-fixed border-collapse text-left text-[14px]">
         <thead>
           <tr>
@@ -710,7 +710,7 @@ function MermaidBlock({ source }: { source: string }) {
   }, [id, source]);
 
   return (
-    <div className="my-3 overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4 text-[var(--color-muted)]">
+    <div className="scrollbar-inset my-3 overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4 text-[var(--color-muted)]">
       <div ref={ref} />
     </div>
   );

@@ -271,18 +271,101 @@ body {
 }
 
 
-/* Subtle scrollbars on cream surfaces. */
+/* ── Scrollbars ──────────────────────────────────────────────────────
+   Two tiers, matching DESIGN.md's elevation philosophy ("color-block
+   first, shadow rare"). Scrollbars are quiet warm chrome that lets the
+   cream canvas dominate — never a focal element. Two rules anchor both:
+
+   • The thumb is always a warm muted-INK tone (the muted / muted-soft
+     tokens), never coral. DESIGN treats coral as scarce voltage reserved
+     for primary CTAs + full-bleed callout cards; a coral scrollbar would
+     read as brand noise, not chrome. The muted tones are warm (derived
+     from the ink family, not cool gray), so they stay on-brand against
+     either canvas, and they flip with the theme tokens automatically.
+
+   • Width follows elevation. Tier 1 (default) is the primary scroll
+     surface — the chat list + sidebar sitting on bare canvas — so it earns
+     full presence (12px gutter, ~8px visible pill, clearly-readable muted
+     thumb, hover deepens to body-strong). Tier 2 (.scrollbar-inset) is
+     nested scroll inside a card (thinking blocks, tool results, code +
+     diff windows, tables) — thinner + quieter (8px gutter, ~4px pill),
+     the "internal product chrome" DESIGN describes for code mockups.
+
+   Platform note (critical): we deliberately do NOT set `scrollbar-width`
+   anywhere. On WebKitGTK — Tauri's Linux webview — that standard property
+   takes precedence over the ::-webkit-scrollbar rules and falls back to a
+   thin native overlay that only shows on hover, which is what made the
+   chat scrollbar vanish. `scrollbar-color` is kept (Firefox still gets a
+   themed thumb; WebKitGTK/Chromium honour the ::-webkit-scrollbar rules).
+   The transparent track lets the canvas/card show through (no visible
+   gutter column); the transparent border + background-clip: padding-box
+   inset each thumb into its gutter for the rounded "pill" look without
+   shrinking the hit area. */
 * {
-  scrollbar-width: thin;
-  scrollbar-color: var(--color-hairline) transparent;
+  scrollbar-color: var(--color-muted) transparent;
 }
 *::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: var(--color-muted);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: var(--radius-pill);
+}
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--color-body-strong);
+}
+*::-webkit-scrollbar-thumb:active {
+  background-color: var(--color-body);
+}
+
+/* Tier 2 — inset scrollbars for nested card content (thinking / tool
+   result / code / diff / table blocks). Sits inside the card's surface
+   fill, which reads as the gutter, so the track stays transparent. */
+.scrollbar-inset {
+  scrollbar-color: var(--color-muted-soft) transparent;
+}
+.scrollbar-inset::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
-*::-webkit-scrollbar-thumb {
-  background-color: var(--color-hairline);
-  border-radius: 9999px;
+.scrollbar-inset::-webkit-scrollbar-thumb {
+  background-color: var(--color-muted-soft);
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+}
+.scrollbar-inset::-webkit-scrollbar-thumb:hover {
+  background-color: var(--color-muted);
+}
+
+/* Tier 1+ — the chat's primary scroll surface (react-window outer). This
+   is THE main scrollbar of the whole interface, sitting flush on the bare
+   canvas, so it earns the most presence: a 14px gutter with a clearly
+   readable muted-ink pill that deepens to body-strong on hover. Same warm
+   ink family as Tier 1 (never coral), just scaled up as the dominant rail. */
+.chat-scroller {
+  scrollbar-color: var(--color-muted) transparent;
+}
+.chat-scroller::-webkit-scrollbar {
+  width: 14px;
+}
+.chat-scroller::-webkit-scrollbar-thumb {
+  background-color: var(--color-muted);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: var(--radius-pill);
+}
+.chat-scroller::-webkit-scrollbar-thumb:hover {
+  background-color: var(--color-body-strong);
+}
+.chat-scroller::-webkit-scrollbar-thumb:active {
+  background-color: var(--color-body);
 }
 
 .chat-entry-grid {

@@ -68,6 +68,10 @@ pub struct McpManager {
     configs: BTreeMap<String, McpServerConfig>,
     clients: HashMap<String, McpClient>,
     errors: HashMap<String, String>,
+    /// Whether `connect_all` has run at least once. Backs the lazy
+    /// `ensure_connected()` so the global singleton can defer spawning the
+    /// (heavy) MCP child processes until the first harness build / call.
+    connected: bool,
 }
 
 impl McpManager {
@@ -76,6 +80,7 @@ impl McpManager {
             configs,
             clients: HashMap::new(),
             errors: HashMap::new(),
+            connected: false,
         }
     }
 
@@ -123,6 +128,70 @@ impl McpManager {
                 self.errors.insert(name, error.to_string());
             }
         }
+        self.connected = true;
+    }
+
+    /// Idempotent lazy connect for the global singleton. Spawns and
+    /// initializes all configured (non-disabled) MCP servers the first time
+    /// it is called; a no-op afterwards.
+    pub async fn ensure_connected(&mut self) {
+        if !self.connected {
+            self.connect_all().await;
+        }
+    }
+
+    /// Whether `connect_all` has run at least once (manager-level readiness).
+    /// For per-server connection state use `is_connected(name)`.
+    pub fn all_connected(&self) -> bool {
+        self.connected
+    }
+
+    /// Toggle a server's `disabled` flag in-memory and bring the live client
+    /// into line: enabling connects it lazily (if the manager has already done
+    /// its initial `connect_all` pass), disabling tears the client down so its
+    /// tools drop out of `tools_grouped_by_server` immediately. The child
+    /// process is reaped by the `kill_on_drop` on `McpClient::_child`.
+    ///
+    /// `set_disabled` only flips the in-memory config; persisting the change to
+    /// `~/.flown/config.json` is the caller's job (the global manager is a
+    /// process-wide singleton, not the config authority).
+    pub async fn set_disabled(&mut self, name: &str, disabled: bool) -> Result<(), McpError> {
+        let config = self
+            .configs
+            .get_mut(name)
+            .ok_or_else(|| McpError::ServerNotConfigured(name.to_string()))?;
+
+        if config.disabled == disabled {
+            return Ok(());
+        }
+        config.disabled = disabled;
+
+        if disabled {
+            // Drop the live client (if any). Removing it from the map ends the
+            // child via kill_on_drop; a server that was never connected is a no-op.
+            self.clients.remove(name);
+            self.errors.remove(name);
+            return Ok(());
+        }
+
+        // Enabling: only connect if the manager has already warmed up. Before
+        // the initial `connect_all`, an enable is just a config flip — the
+        // server will be picked up when something first asks for tools.
+        if !self.connected {
+            return Ok(());
+        }
+        // `connect` re-reads `config.disabled` (now false), so it proceeds.
+        if let Err(error) = self.connect(name).await {
+            self.errors.insert(name.to_string(), error.to_string());
+        }
+        Ok(())
+    }
+
+    /// Read-only view of a server's config so callers (the toggle route) can
+    /// check existence / current disabled state without holding the lock across
+    /// an await.
+    pub fn server_disabled(&self, name: &str) -> Option<bool> {
+        self.configs.get(name).map(|c| c.disabled)
     }
 
     pub fn server_info(&self) -> Vec<McpServerInfo> {
@@ -137,6 +206,7 @@ impl McpManager {
                         args: config.args.clone(),
                         tool_count: client.tools.len(),
                         error: None,
+                        disabled: config.disabled,
                     };
                 }
                 if let Some(error) = self.errors.get(name) {
@@ -147,6 +217,7 @@ impl McpManager {
                         args: config.args.clone(),
                         tool_count: 0,
                         error: Some(error.clone()),
+                        disabled: config.disabled,
                     };
                 }
                 McpServerInfo {
@@ -156,6 +227,7 @@ impl McpManager {
                     args: config.args.clone(),
                     tool_count: 0,
                     error: None,
+                    disabled: config.disabled,
                 }
             })
             .collect()
@@ -177,6 +249,37 @@ impl McpManager {
         }
         tools.sort_by(|left, right| left.name.cmp(&right.name));
         tools
+    }
+
+    /// Connected servers and the tools each exposes, keyed by server name —
+    /// the shape the synthetic-MCP-skill generator consumes (one skill per
+    /// server). The per-tool `name` here is the raw MCP tool name (no
+    /// `mcp__server__` prefix), so the synthesized skill can both document it
+    /// and pass it straight to `call_tool_named`.
+    pub fn tools_grouped_by_server(&self) -> Vec<(String, Vec<McpTool>)> {
+        let mut groups: Vec<(String, Vec<McpTool>)> = self
+            .clients
+            .iter()
+            .map(|(server, client)| (server.clone(), client.tools.clone()))
+            .collect();
+        groups.sort_by(|a, b| a.0.cmp(&b.0));
+        groups
+    }
+
+    /// Call a tool by `(server, tool)` pair — the variant the HTTP route uses.
+    /// Validates against the live client so callers get `ServerNotConnected`
+    /// before the JSON-RPC round-trip if the server isn't up.
+    pub async fn call_tool_named(
+        &mut self,
+        server: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<String, McpError> {
+        let client = self
+            .clients
+            .get_mut(server)
+            .ok_or_else(|| McpError::ServerNotConnected(server.to_string()))?;
+        client.call_tool(tool, arguments).await
     }
 
     pub async fn call_tool(

@@ -199,6 +199,31 @@ pub async fn list_skills(
     (StatusCode::OK, Json(dto::SkillListResponse { skills })).into_response()
 }
 
+/// `PATCH /api/skills/{name}` — toggle a skill's enabled state. Rewrites the
+/// `skillsDisabled` set in `~/.flown/config.json` and evicts cached harnesses
+/// so the change applies on the next turn's system-prompt build. Returns 404
+/// for an unknown skill name (the toggle would otherwise persist a dangling
+/// entry).
+pub async fn set_skill_enabled(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+    Json(req): Json<dto::SetSkillEnabledRequest>,
+) -> Response {
+    match state.set_skill_enabled(&name, req.enabled).await {
+        Ok(Some(enabled)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "name": name, "enabled": enabled })),
+        )
+            .into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            format!("skill not found: {name}"),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 fn model_to_summary(m: flown_ai::Model) -> dto::ModelSummary {
     dto::ModelSummary {
         thinking_levels: flown_ai::get_supported_thinking_levels(&m)
@@ -556,6 +581,119 @@ fn user_message_text(u: &flown_ai::UserMessage) -> Option<String> {
             }
         }
     }
+}
+
+// ── MCP (HTTP bridge for virtual MCP skills) ────────────────────────────
+
+/// `POST /api/mcp/{server}/call` — invoke a tool on an MCP server. Backs the
+/// synthetic MCP skills: the agent reads the skill, then curls this endpoint.
+/// Lazily connects the global MCP manager on first call.
+pub async fn mcp_call(
+    State(state): State<SharedState>,
+    Path(server): Path<String>,
+    Json(req): Json<dto::McpCallRequest>,
+) -> Response {
+    let mut mgr = state.mcp.lock().await;
+    mgr.ensure_connected().await;
+    match mgr.call_tool_named(&server, &req.tool, req.arguments).await {
+        Ok(result) => Json(dto::McpCallResponse {
+            ok: true,
+            result,
+            error: None,
+        })
+        .into_response(),
+        Err(e) => Json(dto::McpCallResponse {
+            ok: false,
+            result: String::new(),
+            error: Some(e.to_string()),
+        })
+        .into_response(),
+    }
+}
+
+/// `PATCH /api/mcp/{name}` — toggle an MCP server's enabled state. This is the
+/// management surface for the synthetic `mcp-*` skills (the wrapper skill
+/// appears/disappears from the system prompt with the server). Returns 404 for
+/// a server not present in `mcpServers` config.
+pub async fn set_mcp_server_disabled(
+    State(state): State<SharedState>,
+    Path(name): Path<String>,
+    Json(req): Json<dto::SetMcpServerDisabledRequest>,
+) -> Response {
+    match state.set_mcp_server_disabled(&name, !req.enabled).await {
+        Ok(Some(enabled)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "name": name, "enabled": enabled })),
+        )
+            .into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            format!("mcp server not configured: {name}"),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// `GET /api/mcp` — list every configured MCP server with live connection
+/// state (connected / disconnected / error), its command line, and the tools
+/// each connected server exposes. Backs the Settings → MCP Servers panel.
+///
+/// Like `mcp_call`, this lazily connects the global manager on first access,
+/// so opening the panel surfaces real state instead of "disconnected"
+/// placeholders. The lock is held only for the (cached) `server_info()` +
+/// `tools_grouped_by_server()` reads after `ensure_connected()` returns.
+pub async fn list_mcp_servers(State(state): State<SharedState>) -> Response {
+    let mut mgr = state.mcp.lock().await;
+    mgr.ensure_connected().await;
+
+    // tools_grouped_by_server is keyed by connected server name → tools, so we
+    // can attach each server's tool list (name + description) in one lookup.
+    let tools_by_server: std::collections::HashMap<String, Vec<dto::McpToolDto>> = mgr
+        .tools_grouped_by_server()
+        .into_iter()
+        .map(|(server, tools)| {
+            let dtos = tools
+                .into_iter()
+                .map(|t| dto::McpToolDto {
+                    name: t.name,
+                    description: t.description,
+                })
+                .collect();
+            (server, dtos)
+        })
+        .collect();
+
+    let servers = mgr
+        .server_info()
+        .into_iter()
+        .map(|info| {
+            use crate::coding_core::types::McpServerStatus;
+            let connected = matches!(info.status, McpServerStatus::Connected);
+            let status = match info.status {
+                McpServerStatus::Connected => "connected",
+                McpServerStatus::Disconnected => "disconnected",
+                McpServerStatus::Error => "error",
+            };
+            let tools = if connected {
+                tools_by_server.get(&info.name).cloned().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            dto::McpServerDto {
+                name: info.name,
+                status: status.to_string(),
+                command: info.command,
+                args: info.args,
+                tool_count: info.tool_count,
+                error: info.error,
+                tools,
+                disabled: info.disabled,
+            }
+        })
+        .collect();
+
+    Json(dto::McpServerListResponse { servers }).into_response()
 }
 
 // ── Prompt (SSE) + abort ────────────────────────────────────────────────

@@ -65,6 +65,15 @@ export interface CustomProvider {
 export interface CustomProviderModel {
   id: string;
   contextWindow: number;
+  // Registry-derived (populated by the "Fetch from registry" flow in Settings →
+  // Model). Optional so a manually-added model still only carries `{ id,
+  // contextWindow }` — fetched models keep their full metadata so the UI can
+  // show badges and the form can pre-fill base URL / API format.
+  name?: string;
+  apiFormat?: ApiFormat;
+  reasoning?: boolean;
+  maxTokens?: number;
+  thinkingLevels?: string[];
 }
 
 export interface UiPrefs {
@@ -216,7 +225,22 @@ const initialState: AppState = {
 
 function reducer(state: AppState, action: Action): AppState {
   switch (action.type) {
-    case "select_conversation":
+    case "select_conversation": {
+      // No-op when the target conversation is already active. Without this,
+      // a double-click on the sidebar row dispatches select_conversation
+      // twice: the first clears messages and kicks off a history fetch; the
+      // second (same target, so conversationId/touchedAt are unchanged and
+      // useConversationHistory's effect doesn't re-fire) clears messages
+      // AGAIN and nothing restores them — the chat ends up empty, which reads
+      // as "new task". Branch switches go through a different path (they bump
+      // conversationTouchedAt), so they still force a reload.
+      if (
+        action.projectId === state.projectId &&
+        action.conversationId === state.conversationId &&
+        action.cwd === state.activeCwd
+      ) {
+        return state;
+      }
       return {
         ...state,
         projectId: action.projectId,
@@ -228,6 +252,7 @@ function reducer(state: AppState, action: Action): AppState {
         branchFromEntryId: null,
         branchPreviewBackup: null,
       };
+    }
     case "new_task":
       // Start a fresh, not-yet-persisted conversation: drop the current
       // selection/messages but keep the working directory so the prompt box

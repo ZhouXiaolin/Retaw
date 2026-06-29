@@ -50,6 +50,10 @@ pub async fn start_backend(config: BackendConfig) -> Result<()> {
         .route("/api/providers", get(routes::providers))
         .route("/api/models", get(routes::models))
         .route("/api/skills", get(routes::list_skills))
+        .route("/api/skills/{name}", patch(routes::set_skill_enabled))
+        .route("/api/mcp", get(routes::list_mcp_servers))
+        .route("/api/mcp/{server}/call", post(routes::mcp_call))
+        .route("/api/mcp/{name}", patch(routes::set_mcp_server_disabled))
         .route("/api/projects", get(routes::list_projects))
         .route("/api/projects/ensure", post(routes::ensure_project))
         .route(

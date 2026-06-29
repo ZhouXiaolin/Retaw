@@ -19,6 +19,11 @@ pub struct McpServerInfo {
     pub args: Vec<String>,
     pub tool_count: usize,
     pub error: Option<String>,
+    /// Whether the server is administratively disabled in config
+    /// (`mcpServers.<name>.disabled`). Distinct from `status`: a disabled
+    /// server reads as `Disconnected` but should be rendered/toggled as
+    /// intentionally off rather than merely not-yet-connected.
+    pub disabled: bool,
 }
 
 /// A tool exposed by any source (built-in or MCP)

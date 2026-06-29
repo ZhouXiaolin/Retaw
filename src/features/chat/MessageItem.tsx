@@ -66,8 +66,10 @@ function EntryBody({ entry }: { entry: ChatEntry }) {
           ) : entry.streaming ? (
             <EmptyStreaming />
           ) : null}
-          {/* Action row: hover-revealed copy + fork affordances. Hidden while
-              the row is still streaming (no final text / entry id yet). */}
+          {/* Copy + fork are mounted once this row's own text settles. Whether
+              they actually render is decided inside AssistantActions: only the
+              *final* assistant text of a turn earns them — intermediate text
+              blocks that precede tool calls / further text get nothing. */}
           {!entry.streaming && <AssistantActions entry={entry} />}
         </>
       );
@@ -108,6 +110,28 @@ function AssistantActions({ entry }: { entry: ChatEntry }) {
     };
   }, []);
 
+  // The buttons belong only on the *final* assistant text of a turn — never on
+  // intermediate text blocks (a turn can emit text → tools → more text). That
+  // means two things must hold:
+  //   1. The turn is over (`state.streaming` clears on `agent_end`). Before
+  //      that we can't know whether more text is coming.
+  //   2. This row is the last `assistant-markdown` entry before the next user
+  //      message (or end of transcript). Tool/thinking rows between here and
+  //      the next user turn don't count — they're not assistant text.
+  const messages = state?.messages;
+  const isFinalAssistantText = (() => {
+    if (!messages) return true; // no provider (tests): treat as final
+    const idx = messages.findIndex((m) => m.id === entry.id);
+    if (idx === -1) return true;
+    for (let i = idx + 1; i < messages.length; i++) {
+      if (messages[i].kind === "user-message") return true; // next turn began
+      if (messages[i].kind === "assistant-markdown") return false; // later text
+    }
+    return true; // nothing after → this is the turn's last text
+  })();
+  const turnDone = !ctx || !state?.streaming;
+  const visible = turnDone && isFinalAssistantText;
+
   const onCopy = async () => {
     try {
       await navigator.clipboard.writeText(entry.text);
@@ -131,6 +155,8 @@ function AssistantActions({ entry }: { entry: ChatEntry }) {
     if (!canBranch || !entry.entryId || !dispatch) return;
     dispatch({ type: "start_branch_preview", fromEntryId: entry.entryId });
   };
+
+  if (!visible) return null;
 
   return (
     <div className="mt-1.5 flex items-center justify-end gap-0.5">
@@ -198,7 +224,7 @@ function ThinkingMessage({ text }: { text: string }) {
   return (
     <div
       ref={scrollerRef}
-      className="max-h-[calc(1.55em*5+1rem)] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-hairline-soft)] bg-[var(--color-surface-soft)] px-3 py-2 text-[13px] italic leading-relaxed text-[var(--color-muted-soft)]"
+      className="scrollbar-inset max-h-[calc(1.55em*5+1rem)] overflow-y-auto rounded-[var(--radius-md)] border border-[var(--color-hairline-soft)] bg-[var(--color-surface-soft)] px-3 py-2 text-[13px] italic leading-relaxed text-[var(--color-muted-soft)]"
     >
       {/* While thinking content hasn't streamed yet (text === ""), render the
           block but no placeholder glyph — showing "…" here appeared as a stray
@@ -217,7 +243,7 @@ function ToolCallEntry({ entry }: { entry: Extract<ChatEntry, { kind: "tool" }> 
     return (
       <div className="space-y-2">
         <ToolHeader entry={entry}>{header}</ToolHeader>
-        <div className="max-h-[calc(1.55em*5+1rem)] overflow-auto">
+        <div className="scrollbar-inset max-h-[calc(1.55em*5+1rem)] overflow-auto">
           <Markdown>{entry.body}</Markdown>
         </div>
       </div>
@@ -255,7 +281,7 @@ function ToolResultEntry({ entry }: { entry: Extract<ChatEntry, { kind: "tool-re
 function ToolResultBlock({ entry }: { entry: Extract<ChatEntry, { kind: "tool-result" }> }) {
   return (
     <pre
-      className={`max-h-[calc(1.55em*5+1rem)] overflow-auto whitespace-pre-wrap rounded-[var(--radius-md)] border px-3 py-2 font-mono text-[12px] italic leading-relaxed ${
+      className={`scrollbar-inset max-h-[calc(1.55em*5+1rem)] overflow-auto whitespace-pre-wrap rounded-[var(--radius-md)] border px-3 py-2 font-mono text-[12px] italic leading-relaxed ${
         entry.isError
           ? "border-[color-mix(in_srgb,var(--color-error)_35%,var(--color-hairline))] bg-[color-mix(in_srgb,var(--color-error)_8%,var(--color-canvas))] text-[var(--color-error)]"
           : "border-[var(--color-hairline-soft)] bg-[var(--color-surface-soft)] text-[var(--color-muted-soft)]"

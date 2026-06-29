@@ -6,7 +6,7 @@ export type ModelRef = { provider: string, modelId: string, };
 
 export type ModelSummary = { id: string, name: string, provider: string, api: string, reasoning: boolean, contextWindow: number, maxTokens: number, thinkingLevels: Array<string>, };
 
-export type SkillDto = { name: string, description: string, };
+export type SkillDto = { name: string, description: string, enabled: boolean, };
 
 export type ConfiguredProvider = { id: string, type: string | null, baseUrl?: string, apiFormat?: string, apiKeyMasked?: string, models?: Array<string>, };
 
@@ -21,6 +21,10 @@ export type ProviderListResponse = { providers: Array<string>, };
 export type ModelListResponse = { provider: string, models: Array<ModelSummary>, };
 
 export type SkillListResponse = { skills: Array<SkillDto>, };
+
+export type SetSkillEnabledRequest = { enabled: boolean, };
+
+export type SetMcpServerDisabledRequest = { enabled: boolean, };
 
 export type ProjectListResponse = { projects: Array<ProjectDto>, };
 
@@ -47,6 +51,16 @@ export type CreateConversationRequest = { id?: string, };
 export type PromptRequest = { text: string, model?: ModelRef, thinkingLevel?: string, };
 
 export type SetLeafRequest = { leafId: string, };
+
+export type McpCallRequest = { tool: string, arguments: unknown, };
+
+export type McpCallResponse = { ok: boolean, result: string, error?: string, };
+
+export type McpToolDto = { name: string, description?: string, };
+
+export type McpServerDto = { name: string, status: string, command: string, args: Array<string>, toolCount: number, error?: string, tools: Array<McpToolDto>, disabled: boolean, };
+
+export type McpServerListResponse = { servers: Array<McpServerDto>, };
 
 export type HealthResponse = { status: string, version: string, };
 

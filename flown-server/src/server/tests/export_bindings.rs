@@ -16,9 +16,10 @@ use flown_server::dto::{
     BranchNodeDto, BranchRole, BranchTreeResponse, CompactionInfoDto, ConfiguredProvider,
     ConversationDto, ConversationHistoryResponse, ConversationListResponse,
     CreateConversationRequest, EnsureProjectRequest, HealthResponse, HistoryMessageDto,
+    McpCallRequest, McpCallResponse, McpServerDto, McpServerListResponse, McpToolDto,
     ModelListResponse, ModelRef, ModelSummary, ProjectDto, ProjectListResponse, PromptRequest,
-    ProviderListResponse, RuntimeConfigResponse, SetLeafRequest, SkillDto, SkillListResponse,
-    UpdateProjectRequest,
+    ProviderListResponse, RuntimeConfigResponse, SetLeafRequest, SetMcpServerDisabledRequest,
+    SetSkillEnabledRequest, SkillDto, SkillListResponse, UpdateProjectRequest,
 };
 use std::path::PathBuf;
 use ts_rs::TS;
@@ -46,6 +47,8 @@ fn export_bindings() {
         ProviderListResponse::decl(),
         ModelListResponse::decl(),
         SkillListResponse::decl(),
+        SetSkillEnabledRequest::decl(),
+        SetMcpServerDisabledRequest::decl(),
         ProjectListResponse::decl(),
         ConversationListResponse::decl(),
         ConversationHistoryResponse::decl(),
@@ -59,6 +62,11 @@ fn export_bindings() {
         CreateConversationRequest::decl(),
         PromptRequest::decl(),
         SetLeafRequest::decl(),
+        McpCallRequest::decl(),
+        McpCallResponse::decl(),
+        McpToolDto::decl(),
+        McpServerDto::decl(),
+        McpServerListResponse::decl(),
         HealthResponse::decl(),
         SseEvent::decl(),
     ] {
