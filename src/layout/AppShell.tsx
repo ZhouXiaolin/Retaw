@@ -3,7 +3,10 @@
 //   - conversation: the PromptBox docks to the bottom and a ChatView fills the
 //     space above it
 // The PromptBox uses framer-motion `layout` so it animates between the two.
-import { motion } from "framer-motion";
+// Named import of motion (used for layout/fade animations); LazyMotion isn't
+// worth the behavior change for these entry-screen transitions.
+// react-doctor-disable-next-line use-lazy-motion
+import { motion, AnimatePresence } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import { useCallback } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -14,6 +17,7 @@ import { useChat } from "../features/chat/useChat";
 import { useConversationHistory } from "../features/chat/useConversationHistory";
 import { BranchTreePanel } from "../features/branches/BranchTreePanel";
 import { SettingsOverlay } from "../features/settings/SettingsOverlay";
+import { DataView } from "../features/data/DataView";
 import { useApp } from "../store/app";
 import { api } from "../lib/api";
 
@@ -82,52 +86,79 @@ export function AppShell() {
       <Sidebar />
 
       <main className="relative flex h-full flex-1 flex-col">
-        {hasConversation ? (
-          <>
-            <div className="flex-1 overflow-hidden">
-              <ChatView />
-            </div>
+        <AnimatePresence mode="wait">
+          {state.activeView === "data" ? (
             <motion.div
-              layout
-              className="shrink-0 px-6 pb-[1.625rem] pt-2"
-              transition={{ type: "spring", stiffness: 380, damping: 32 }}
-            >
-              <div className="mx-auto w-full max-w-3xl">
-                <PromptBox
-                  onSend={send}
-                  popoverPlacement="above"
-                  {...statusProps}
-                />
-              </div>
-            </motion.div>
-          </>
-        ) : (
-          <div className="flex h-full flex-col items-center justify-center px-6">
-            <motion.h1
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.4 }}
-              className="font-display mb-1 text-center text-[36px] leading-tight text-[var(--color-ink)]"
-            >
-              {t("empty.greeting")}
-            </motion.h1>
-            <motion.p
+              key="data"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
-              transition={{ delay: 0.1, duration: 0.4 }}
-              className="mb-8 text-[14px] text-[var(--color-muted)]"
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              className="flex h-full flex-col"
             >
-              {t("prompt.placeholder")}
-            </motion.p>
-            <motion.div
-              layout
-              className="w-full max-w-2xl"
-              transition={{ type: "spring", stiffness: 380, damping: 32 }}
-            >
-              <PromptBox onSend={send} autoFocus {...statusProps} />
+              <DataView />
             </motion.div>
-          </div>
-        )}
+          ) : hasConversation ? (
+            <motion.div
+              key="chat"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              className="flex h-full flex-col"
+            >
+              <div className="flex-1 overflow-hidden">
+                <ChatView />
+              </div>
+              <motion.div
+                layout
+                className="shrink-0 px-6 pb-[1.625rem] pt-2"
+                transition={{ type: "spring", stiffness: 380, damping: 32 }}
+              >
+                <div className="mx-auto w-full max-w-3xl">
+                  <PromptBox
+                    onSend={send}
+                    popoverPlacement="above"
+                    {...statusProps}
+                  />
+                </div>
+              </motion.div>
+            </motion.div>
+          ) : (
+            <motion.div
+              key="empty"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              className="flex h-full flex-col items-center justify-center px-6"
+            >
+              <motion.h1
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.4 }}
+                className="font-display mb-1 text-center text-[36px] leading-tight text-[var(--color-ink)]"
+              >
+                {t("empty.greeting")}
+              </motion.h1>
+              <motion.p
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ delay: 0.1, duration: 0.4 }}
+                className="mb-8 text-[14px] text-[var(--color-muted)]"
+              >
+                {t("prompt.placeholder")}
+              </motion.p>
+              <motion.div
+                layout
+                className="w-full max-w-2xl"
+                transition={{ type: "spring", stiffness: 380, damping: 32 }}
+              >
+                <PromptBox onSend={send} autoFocus {...statusProps} />
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </main>
 
       {/* Branch/fork tree drawer — overlays the main region's right edge. */}

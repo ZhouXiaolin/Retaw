@@ -9,6 +9,8 @@
 // frontend already uses.
 import axios from "axios";
 import type {
+  AgentDto,
+  AgentListResponse,
   BranchTreeResponse,
   ConversationDto,
   ConversationHistoryResponse,
@@ -38,6 +40,7 @@ import type {
 
 // Re-export every generated type so consumers import from "../lib/api".
 export type {
+  AgentDto,
   BranchTreeResponse,
   ConversationHistoryResponse,
   ConversationListResponse,
@@ -111,6 +114,15 @@ export const api = {
         enabled,
       } satisfies SetSkillEnabledRequest)
       .then((r) => r.data),
+
+  // Discoverable subagent templates from ~/.flown/agents (+ <cwd>/.claude/agents
+  // when a cwd is given). Same source the system prompt's
+  // <available_subagents> uses. The parent agent spawns one by POSTing to
+  // `/api/agents/run` (see `agentRunUrl`); this lists what's available.
+  agents: (cwd?: string) =>
+    http
+      .get<AgentListResponse>("/api/agents", { params: cwd ? { cwd } : {} })
+      .then((r) => r.data.agents),
 
   // Configured MCP servers with live connection state + the tools each
   // connected server exposes. Lazily triggers the (heavy) MCP connect on the
@@ -198,3 +210,9 @@ export const api = {
 // Build the SSE prompt URL (used by the fetch-based streamer in sse.ts).
 export const promptUrl = (projectId: string, convId: string) =>
   `${BASE_URL}/api/projects/${projectId}/conversations/${convId}/prompt`;
+
+// Build the SSE subagent-run URL. The parent agent reaches this itself via
+// curl from its bash tool; this helper is for any frontend path that wants to
+// stream a run directly (e.g. re-rendering an agent card's transcript). Emits
+// the same SseEvent stream shape as a conversation prompt.
+export const agentRunUrl = () => `${BASE_URL}/api/agents/run`;

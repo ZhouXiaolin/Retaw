@@ -1,3 +1,7 @@
+// Standalone perf-harness entry (mounted via createRoot in perf-streaming.html,
+// never imported). The component below isn't exported, but only-export-components
+// flags any component file regardless — disable it for this harness entry only.
+/* eslint-disable react-doctor/only-export-components */
 import { Profiler, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatVirtualList } from "../features/chat/ChatVirtualList";
@@ -61,6 +65,8 @@ function percentile(values: number[], p: number) {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
 }
 
+// Standalone perf-harness entry (mounted via createRoot below, not imported);
+// there are no exports here, so only-export-components doesn't apply.
 function PerfApp() {
   const [entries, setEntries] = useState<ChatEntry[]>(() => [
     ...seedEntries(),

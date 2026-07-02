@@ -77,6 +77,12 @@ export function useConversationHistory() {
   // Guard against a stale fetch clobbering a newer selection: only apply a
   // result if the active conversation hasn't moved on by the time it resolves.
   const activeRef = useRef<string | null>(null);
+  // `state.config` is stable after first load, but reading it inside the
+  // effect closure would flag exhaustive-deps. Mirror it into a ref (the same
+  // stable-ref escape hatch used by loadedRef/activeRef) so the effect reads
+  // the latest value without listing `state.config` as a dependency.
+  const configRef = useRef(state.config);
+  configRef.current = state.config;
 
   const { projectId, conversationId, conversationTouchedAt } = state;
 
@@ -100,7 +106,7 @@ export function useConversationHistory() {
       .getConversationHistory(projectId, conversationId)
       .then((res) => {
         if (cancelled || activeRef.current !== key) return;
-        const homeDir = state.config?.homeDir;
+        const homeDir = configRef.current?.homeDir;
         const entries = res.messages.flatMap((m) => historyRowToEntries(m, homeDir));
         dispatch({ type: "set_messages", messages: entries });
         // Surface the backend's context-token estimate so the status-line
@@ -114,7 +120,5 @@ export function useConversationHistory() {
     return () => {
       cancelled = true;
     };
-    // `state.config` is stable after first load; intentionally not a dep.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, conversationId, conversationTouchedAt, dispatch]);
 }

@@ -4,6 +4,8 @@
 import {
   createContext,
   useCallback,
+  // useContext is valid in React 19; prefer-use is an optional style preference.
+  // react-doctor-disable-next-line no-react19-deprecated-apis
   useContext,
   useEffect,
   useMemo,
@@ -131,6 +133,11 @@ interface AppState {
   ui: UiPrefs;
   /** Custom providers added through Settings → Model. */
   customProviders: CustomProvider[];
+  /** Which top-level view owns the main region. "chat" is the default
+   *  conversation surface; "data" swaps in the multi-dimensional table /
+   *  calendar view. A single field (rather than one boolean per view) keeps
+   *  the "who owns <main>" decision unambiguous. */
+  activeView: "chat" | "data";
   /** Whether the Settings overlay is open. */
   settingsOpen: boolean;
   /** Latest estimated token usage of the active conversation's context.
@@ -182,6 +189,8 @@ type Action =
   | { type: "set_provider_enabled"; id: string; enabled: boolean }
   | { type: "open_settings" }
   | { type: "close_settings" }
+  | { type: "open_data_view" }
+  | { type: "open_chat_view" }
   | { type: "toggle_branches" }
   | { type: "set_branches_open"; open: boolean }
   | { type: "start_branch_preview"; fromEntryId: string }
@@ -216,6 +225,7 @@ const initialState: AppState = {
     codeFontSize: 13,
   },
   customProviders: [],
+  activeView: "chat",
   settingsOpen: false,
   contextTokens: null,
   branchesOpen: false,
@@ -251,6 +261,9 @@ function reducer(state: AppState, action: Action): AppState {
         contextTokens: null,
         branchFromEntryId: null,
         branchPreviewBackup: null,
+        // Opening a conversation is a chat action — surface the chat view even
+        // if the user was last looking at the data view.
+        activeView: "chat",
       };
     }
     case "new_task":
@@ -266,6 +279,7 @@ function reducer(state: AppState, action: Action): AppState {
         contextTokens: null,
         branchFromEntryId: null,
         branchPreviewBackup: null,
+        activeView: "chat",
       };
     case "set_messages":
       return { ...state, messages: action.messages };
@@ -355,12 +369,14 @@ function reducer(state: AppState, action: Action): AppState {
     case "add_tool_result":
       return { ...state, messages: [...state.messages, action.entry] };
     case "end_assistant": {
+      // react-doctor-disable-next-line js-combine-iterations
       const messages = state.messages
         // Drop assistant-markdown rows that never received any text. These are
         // created optimistically on a `text_start` (or a stray empty delta)
         // for turns whose assistant message is only thinking + tool calls —
         // leaving them in renders a stray teal-dot "…" placeholder between the
         // thinking block and the tool call.
+        // Two-pass inside a pure reducer, fires once per turn — negligible.
         .filter((m) => !(m.kind === "assistant-markdown" && m.text.trim() === ""))
         .map((m) => (m.streaming ? { ...m, streaming: false } : m));
       return { ...state, streaming: false, messages };
@@ -425,6 +441,10 @@ function reducer(state: AppState, action: Action): AppState {
       return { ...state, settingsOpen: true };
     case "close_settings":
       return { ...state, settingsOpen: false };
+    case "open_data_view":
+      return { ...state, activeView: "data" };
+    case "open_chat_view":
+      return { ...state, activeView: "chat" };
     case "toggle_branches":
       return { ...state, branchesOpen: !state.branchesOpen };
     case "set_branches_open":
@@ -478,13 +498,16 @@ const AppCtx = createContext<Ctx | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, baseDispatch] = useReducer(reducer, initialState);
-  const deltaBufferRef = useRef(new Map<string, StreamingDeltaAction>());
+  // Lazy-initialized so the Map isn't rebuilt on every render (useRef doesn't
+  // take an initializer function like useState does — null + first-use create).
+  const deltaBufferRef = useRef<Map<string, StreamingDeltaAction> | null>(null);
+  if (deltaBufferRef.current === null) deltaBufferRef.current = new Map();
   const flushRef = useRef<number | null>(null);
 
   const flushStreamingDeltas = useCallback(() => {
     flushRef.current = null;
-    const pending = Array.from(deltaBufferRef.current.values());
-    deltaBufferRef.current.clear();
+    const pending = Array.from(deltaBufferRef.current!.values());
+    deltaBufferRef.current!.clear();
     for (const action of pending) {
       baseDispatch(action);
     }
@@ -502,8 +525,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
 
       const key = `${action.type}:${action.contentIndex}`;
-      const pending = deltaBufferRef.current.get(key);
-      deltaBufferRef.current.set(
+      const pending = deltaBufferRef.current!.get(key);
+      deltaBufferRef.current!.set(
         key,
         pending ? { ...action, delta: pending.delta + action.delta } : action,
       );
@@ -563,6 +586,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => media.removeEventListener("change", apply);
   }, [state.ui.theme]);
 
+  // Unmount cleanup only; [] is correct — flushRef is a stable ref.
+  // react-doctor-disable-next-line exhaustive-deps
   useEffect(() => {
     return () => {
       if (flushRef.current !== null) cancelAnimationFrame(flushRef.current);

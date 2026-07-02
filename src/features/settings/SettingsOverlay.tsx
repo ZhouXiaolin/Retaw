@@ -4,8 +4,11 @@
 //
 // Only General and Model are interactive. The other three render a friendly
 // "coming soon" notice — enough to surface them in the sidebar today.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+// Named import of motion + AnimatePresence (both used); LazyMotion migration
+// would change exit-animation behavior and isn't worth the ~30kb here.
+// react-doctor-disable-next-line use-lazy-motion
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Settings as SettingsIcon,
@@ -201,12 +204,14 @@ function GeneralSection() {
           <Toggle
             checked={ui.showLineNumbers}
             onChange={(v) => setUi({ showLineNumbers: v })}
+            aria-label={t("settings.general.showLineNumbers")}
           />
         </Row>
         <Row label={t("settings.general.wrapLongLines")}>
           <Toggle
             checked={ui.wrapLongLines}
             onChange={(v) => setUi({ wrapLongLines: v })}
+            aria-label={t("settings.general.wrapLongLines")}
           />
         </Row>
         <Row label={t("settings.general.codeFontSize")}>
@@ -220,6 +225,7 @@ function GeneralSection() {
               onChange={(e) =>
                 setUi({ codeFontSize: Number(e.target.value) })
               }
+              aria-label={t("settings.general.codeFontSize")}
               className="w-40 accent-[var(--color-primary)]"
             />
             <span className="w-8 text-right font-mono text-[12px] text-[var(--color-muted)]">
@@ -311,7 +317,10 @@ function CodePreview({
         style={{ fontSize: `${fontSize}px` }}
       >
         {lines.map((line, i) => (
-          <div key={i} className="flex">
+          // Static preview-code lines split by newline — the list never
+          // reorders, inserts, or deletes. Key on the 1-based line number
+          // (stable per render) rather than the raw array index.
+          <div key={`L${i + 1}`} className="flex">
             {showLineNumbers && (
               <span
                 className={`mr-3 select-none ${
@@ -862,11 +871,29 @@ function ProviderChip({
   onToggle: (enabled: boolean) => void;
   onRemove: () => void;
 }) {
+  // Outer container is a div[role=button], not a <button>: the row nests two
+  // real <button> controls (toggle + remove), and interactive elements can't be
+  // nested inside a <button> per the HTML spec — the browser would close the
+  // outer element early. role=button + keyboard handling keeps it accessible.
   return (
-    <button
-      type="button"
+    <div
+      // A real <button> can't be used here: this row nests two interactive
+      // <button> controls (toggle + remove), and interactive content can't be a
+      // descendant of <button>. role=button + keyboard handling is the correct
+      // accessible pattern for a click target that contains other controls.
+      // react-doctor-disable-next-line prefer-tag-over-role
+      role="button"
+      tabIndex={onClick ? 0 : undefined}
+      aria-label={provider.name}
       onClick={onClick}
-      className={`flex w-full items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-1.5 text-left text-[13px] transition-colors ${
+      onKeyDown={(e) => {
+        if (!onClick) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+      className={`group flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-1.5 text-left text-[13px] transition-colors ${
         active
           ? "bg-[var(--color-surface-card)] text-[var(--color-ink)]"
           : "bg-transparent text-[var(--color-ink)] hover:bg-[var(--color-surface-card)]"
@@ -901,7 +928,7 @@ function ProviderChip({
       >
         <X size={12} />
       </button>
-    </button>
+    </div>
   );
 }
 
@@ -911,8 +938,11 @@ function ProviderForm({
 }: {
   onCancel: () => void;
   onSubmit: (provider: CustomProvider) => void;
+  // react-doctor-disable-next-line prefer-useReducer
 }) {
   const { t } = useTranslation();
+  // Independent form fields (not a coupled state machine); useReducer would add
+  // boilerplate without batching benefit. Intent is to keep simple field state.
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiKey, setApiKey] = useState("");
@@ -1217,6 +1247,7 @@ function ModelRow({
 // provider's model list. This is the "fetch model → choose → add to list" path
 // that runs alongside manual AddModelForm ("两不误"). Models already in the
 // list are marked but can be re-toggled (re-adding just refreshes metadata).
+// react-doctor-disable-next-line prefer-useReducer
 function FetchModelsPanel({
   existingIds,
   onCancel,
@@ -1225,10 +1256,14 @@ function FetchModelsPanel({
   existingIds: Set<string>;
   onCancel: () => void;
   onApply: (picked: ModelSummary[]) => void;
+  // react-doctor-disable-next-line prefer-useReducer
 }) {
   const { t } = useTranslation();
+  // Independent fetch-panel state (provider list, selection, results, loading,
+  // error, selected set); useReducer would add boilerplate without benefit.
   const [providers, setProviders] = useState<string[] | null>(null);
   const [providerId, setProviderId] = useState("");
+  const seededRef = useRef(false);
   const [results, setResults] = useState<ModelSummary[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
@@ -1244,7 +1279,13 @@ function FetchModelsPanel({
       .then((list) => {
         if (!cancelled) {
           setProviders(list);
-          if (!providerId && list.length > 0) setProviderId(list[0]);
+          // Auto-select the first registry provider only on the initial load —
+          // never overwrite a user's later manual choice. seededRef makes this
+          // a once-only side effect so the effect can stay mount-only.
+          if (!seededRef.current && list.length > 0) {
+            seededRef.current = true;
+            setProviderId((current) => (current ? current : list[0]));
+          }
         }
       })
       .catch(() => {
@@ -1318,9 +1359,12 @@ function FetchModelsPanel({
             className="block w-full rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-2.5 py-1.5 text-[13px] text-[var(--color-ink)] outline-none focus:border-[var(--color-primary)]"
           />
           <datalist id="flown-registry-providers">
-            {(providers ?? []).map((p) => (
-              <option key={p} value={p} />
-            ))}
+            {(providers ?? []).map((p) => {
+              // datalist options don't take labels; the associated input is
+              // already wrapped in a <label> above.
+              // react-doctor-disable-next-line control-has-associated-label
+              return <option key={p} value={p} />;
+            })}
           </datalist>
         </label>
         <button
@@ -1571,6 +1615,7 @@ function SkillCard({
           <Toggle
             checked={skill.enabled}
             onChange={(v) => onToggle(skill, v)}
+            aria-label={skill.name}
           />
         </div>
       </div>
@@ -1729,6 +1774,7 @@ function McpServerCard({
           <Toggle
             checked={!server.disabled}
             onChange={(v) => onToggle(server.name, v)}
+            aria-label={server.name}
           />
         </div>
       </header>
@@ -1893,6 +1939,9 @@ function TextInput({
   type?: string;
 }) {
   return (
+    // TextInput is always rendered inside <Field>, a real <label>, so the
+    // input inherits its accessible name from the wrapping label element.
+    // react-doctor-disable-next-line control-has-associated-label
     <input
       type={type}
       value={value}
@@ -1965,15 +2014,18 @@ function SegmentedControl<T extends string>({
 function Toggle({
   checked,
   onChange,
+  "aria-label": ariaLabel,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
+  "aria-label"?: string;
 }) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-label={ariaLabel}
       onClick={() => onChange(!checked)}
       className={`relative h-[20px] w-[36px] rounded-full transition-colors ${
         checked ? "bg-[var(--color-primary)]" : "bg-[var(--color-hairline)]"

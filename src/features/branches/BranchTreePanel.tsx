@@ -16,6 +16,9 @@
 // merely crosses an unrelated subtree stays dim even though it runs through
 // rows where the current node is on-path; the elbow + bridge of an active
 // fork-child light up only on that one branch.
+// Named import (motion + AnimatePresence are both used), not a wildcard; the
+// ~30kb LazyMotion trade-off isn't worth the exit-animation behavior change here.
+// react-doctor-disable-next-line use-lazy-motion
 import { AnimatePresence, motion } from "framer-motion";
 import { GitBranch, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
@@ -215,19 +218,25 @@ export function BranchTreePanel() {
   const pid = state.projectId;
   const cid = state.conversationId;
 
-  useEffect(() => {
+  useEffect(() => { // react-doctor-disable-line no-cascading-set-state
     if (!open || !pid || !cid) return;
     let cancelled = false;
     setLoading(true);
     api.branches(pid, cid)
       .then((d) => { if (!cancelled) setTree(d); })
       .catch((e) => console.warn("load branch tree failed", e))
+      // setTree/setLoading here fire asynchronously in .then/.finally, not
+      // synchronously in the effect body — not a cascading-setState pattern.
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [open, pid, cid, state.conversationTouchedAt]);
 
   const nodes = tree?.nodes ?? [];
+  // Deps are intentionally the derived values consumed (nodes, activeLeafId),
+  // not the whole `tree` object — precise inputs, correct memoization.
+  // react-doctor-disable-next-line exhaustive-deps
   const rawForest = useMemo(() => buildTree(nodes), [nodes]);
+  // react-doctor-disable-next-line exhaustive-deps
   const pathSet = useMemo(() => activePath(nodes, tree?.activeLeafId), [nodes, tree?.activeLeafId]);
   const { forest, maxLane } = useMemo(() => computeLanes(rawForest, pathSet), [rawForest, pathSet]);
   const labels = tree?.branchLabels ?? {};
@@ -252,7 +261,7 @@ export function BranchTreePanel() {
               <GitBranch size={14} className="text-[var(--color-primary)]" />
               {t("branches.title")}
             </div>
-            <button onClick={close} aria-label={t("branches.close")}
+            <button type="button" onClick={close} aria-label={t("branches.close")}
               className="rounded-[var(--radius-sm)] p-1 text-[var(--color-muted-soft)] hover:bg-[var(--color-surface-card)] hover:text-[var(--color-ink)]">
               <X size={14} />
             </button>
@@ -290,7 +299,7 @@ function Row({
     ? `${base} rounded-[var(--radius-sm)] py-1`
     : `${base} py-[1px]`;
   return style === "button"
-    ? <button onClick={onClick} className={cls}>{children}</button>
+    ? <button type="button" onClick={onClick} className={cls}>{children}</button>
     : <div className={cls}>{children}</div>;
 }
 

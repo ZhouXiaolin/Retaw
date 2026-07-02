@@ -10,6 +10,7 @@ import {
   ChevronRight,
   FolderOpen,
   MessageSquare,
+  Table2,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, type Project, type Conversation } from "../lib/api";
@@ -50,8 +51,11 @@ export function Sidebar() {
     }
   };
 
+  // refreshProjects reads latest state via stateRef/convsRef (the stable-refs
+  // escape hatch above), so it's intentionally not a dependency.
   useEffect(() => {
     void refreshProjects();
+    // react-doctor-disable-next-line exhaustive-deps
   }, []);
 
   // When the project index may have changed (a new project was created by
@@ -61,6 +65,7 @@ export function Sidebar() {
     if (projectTouched > 0) {
       void refreshProjects();
     }
+    // react-doctor-disable-next-line exhaustive-deps
   }, [projectTouched]);
 
   // Refresh the conversation list for a project (used after a turn ends, when
@@ -110,6 +115,12 @@ export function Sidebar() {
         <SidebarButton icon={<Plus size={15} />} label={t("sidebar.newTask")} onClick={newTask} />
         <SidebarButton icon={<Search size={15} />} label={t("sidebar.search")} />
         <SidebarButton icon={<Zap size={15} />} label={t("sidebar.skills")} />
+        <SidebarButton
+          icon={<Table2 size={15} />}
+          label={t("sidebar.data")}
+          active={state.activeView === "data"}
+          onClick={() => dispatch({ type: "open_data_view" })}
+        />
       </div>
 
       {creating && (
@@ -141,7 +152,15 @@ export function Sidebar() {
             />
             {expanded[p.id] && (
               <div className="ml-3 border-l border-[var(--color-hairline)] pl-2">
-                {(convs[p.id] ?? []).map((c) => (
+                {/* react-doctor-disable-next-line js-combine-iterations */}
+                {(convs[p.id] ?? [])
+                  // Hide subagent conversations — they belong to a parent turn
+                  // and are reached via the parent's agent card → tab, not the
+                  // sidebar. `parentSessionPath` marks them (set by the run
+                  // endpoint when it links the child back to its spawner).
+                  // Two-pass filter→map over a tiny list; negligible cost.
+                  .filter((c) => !c.parentSessionPath)
+                  .map((c) => (
                   <ConversationRow
                     key={c.id}
                     conv={c}
@@ -186,22 +205,36 @@ function SidebarButton({
   label,
   onClick,
   primary,
+  active,
 }: {
   icon: React.ReactNode;
   label: string;
   onClick?: () => void;
   primary?: boolean;
+  /** Selected state — paints the row with the active surface fill so the
+   *  current view is identifiable, mirroring the SettingsRail / conversation
+   *  row treatment (`surface-card` bg + `ink` text). */
+  active?: boolean;
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       className={`group flex w-full items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors ${
-        primary
-          ? "text-[var(--color-ink)]"
-          : "text-[var(--color-muted)]"
-      } hover:bg-[var(--color-surface-card)] hover:text-[var(--color-ink)] focus:bg-[var(--color-surface-card)] focus:text-[var(--color-ink)] focus:outline-none`}
+        active
+          ? "bg-[var(--color-surface-card)] text-[var(--color-ink)]"
+          : primary
+            ? "text-[var(--color-ink)]"
+            : "text-[var(--color-muted)]"
+      } ${active ? "" : "hover:bg-[var(--color-surface-card)] hover:text-[var(--color-ink)] focus:bg-[var(--color-surface-card)] focus:text-[var(--color-ink)]"} focus:outline-none`}
     >
-      <span className="shrink-0 transition-colors group-hover:text-[var(--color-primary)] group-focus:text-[var(--color-primary)]">
+      <span
+        className={`shrink-0 transition-colors ${
+          active
+            ? "text-[var(--color-primary)]"
+            : "group-hover:text-[var(--color-primary)] group-focus:text-[var(--color-primary)]"
+        }`}
+      >
         {icon}
       </span>
       <span className="truncate">{label}</span>
@@ -220,6 +253,7 @@ function ProjectRow({
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       className="flex w-full items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-[13px] font-medium text-[var(--color-body-strong)] hover:bg-[var(--color-surface-card)]"
     >
@@ -244,6 +278,7 @@ function ConversationRow({
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       className={`flex w-full items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-[12px] ${
         active
@@ -275,6 +310,13 @@ function NewProjectForm({
   const [name, setName] = useState("");
   const [cwd, setCwd] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  // Focus the name field when the form opens (was `autoFocus`; moved into an
+  // effect to avoid focus-stealing flagged by no-autofocus — this only runs
+  // when the form mounts, not on page load).
+  const nameRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    nameRef.current?.focus();
+  }, []);
 
   const submit = async () => {
     if (!name.trim() || !cwd.trim()) {
@@ -292,13 +334,15 @@ function NewProjectForm({
   return (
     <div className="mx-2 mb-2 rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-2">
       <input
-        autoFocus
+        ref={nameRef}
+        aria-label="Project name"
         placeholder="Project name"
         value={name}
         onChange={(e) => setName(e.target.value)}
         className="mb-1 w-full rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-2 py-1 text-[13px] outline-none focus:border-[var(--color-primary)]"
       />
       <input
+        aria-label="Working directory (cwd)"
         placeholder="Working directory (cwd)"
         value={cwd}
         onChange={(e) => setCwd(e.target.value)}
@@ -307,12 +351,14 @@ function NewProjectForm({
       {err && <p className="mt-1 text-[11px] text-[var(--color-error)]">{err}</p>}
       <div className="mt-2 flex gap-1">
         <button
+          type="button"
           onClick={submit}
           className="flex-1 rounded-[var(--radius-sm)] bg-[var(--color-primary)] px-2 py-1 text-[12px] font-medium text-[var(--color-on-primary)] hover:bg-[var(--color-primary-active)]"
         >
           Create
         </button>
         <button
+          type="button"
           onClick={onCancel}
           className="rounded-[var(--radius-sm)] px-2 py-1 text-[12px] text-[var(--color-muted)] hover:bg-[var(--color-surface-card)]"
         >

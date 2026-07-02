@@ -20,6 +20,8 @@ vi.mock("react-window", async () => {
     width: number;
   }
 
+  // Test-only mock; forwardRef is harmless here and the rule is a style pref.
+  // react-doctor-disable-next-line no-react19-deprecated-apis
   const VariableSizeList = React.forwardRef(
     ({ children: Row, itemCount, itemData, itemSize, onItemsRendered, outerRef, height, width }: ListProps, ref) => {
       const innerRef = React.useRef<HTMLDivElement>(null);

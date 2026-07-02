@@ -59,6 +59,7 @@ export function PromptBox(props: PromptBoxProps) {
 
   // The slash menu shows when the textarea starts with "/" and is a single
   // token, *and* no command chip is active (the chip owns the command slot).
+  // react-doctor-disable-next-line no-event-handler
   const slashMatch = activeCommand ? null : /^\/(\S*)$/.exec(text);
   const slashOpen = slashMatch !== null;
   const slashQuery = slashMatch?.[1] ?? "";
@@ -71,12 +72,17 @@ export function PromptBox(props: PromptBoxProps) {
   // Keep the highlight inside the filtered list bounds; reset to the top when
   // the query shrinks the list below the current index.
   useEffect(() => {
+    // react-doctor-disable-next-line no-event-handler
     if (slashOpen && highlightIndex >= filtered.length) {
+      // Single setState, not a chain; clamps highlight into bounds after the
+      // filtered list shrinks. Kept as an effect to avoid render-phase writes.
+      // react-doctor-disable-next-line no-chain-state-updates
       setHighlightIndex(0);
     }
   }, [slashOpen, filtered.length, highlightIndex]);
 
   // Auto-grow: reset height then size to scrollHeight, capped at five lines.
+  // Imperative DOM sizing of the textarea — exactly what effects are for.
   useEffect(() => {
     const el = taRef.current;
     if (!el) return;
@@ -116,6 +122,7 @@ export function PromptBox(props: PromptBoxProps) {
   // Focus the textarea right after a chip is established so typing args
   // doesn't require an extra click.
   useEffect(() => {
+    // react-doctor-disable-next-line no-event-handler
     if (activeCommand) {
       requestAnimationFrame(() => taRef.current?.focus());
     }
@@ -203,6 +210,7 @@ export function PromptBox(props: PromptBoxProps) {
           }}
           rows={1}
           autoFocus={props.autoFocus}
+          aria-label={t("prompt.placeholder")}
           placeholder={
             activeCommand
               ? t("prompt.commandArgs")

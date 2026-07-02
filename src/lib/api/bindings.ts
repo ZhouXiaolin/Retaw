@@ -12,7 +12,7 @@ export type ConfiguredProvider = { id: string, type: string | null, baseUrl?: st
 
 export type ProjectDto = { id: string, name: string, cwd: string, createdAt: string, };
 
-export type ConversationDto = { id: string, createdAt: string, cwd: string, name?: string, };
+export type ConversationDto = { id: string, createdAt: string, cwd: string, name?: string, parentSessionPath?: string, };
 
 export type RuntimeConfigResponse = { agent: unknown, providers: Array<ConfiguredProvider>, models: Array<ModelSummary>, defaultModel: ModelRef | null, homeDir: string | null, };
 
@@ -21,6 +21,12 @@ export type ProviderListResponse = { providers: Array<string>, };
 export type ModelListResponse = { provider: string, models: Array<ModelSummary>, };
 
 export type SkillListResponse = { skills: Array<SkillDto>, };
+
+export type AgentDto = { name: string, description: string, tools?: Array<string>, };
+
+export type AgentListResponse = { agents: Array<AgentDto>, };
+
+export type AgentRunRequest = { agent: string, prompt: string, cwd?: string, model?: ModelRef, thinkingLevel?: string, parentSessionPath?: string, };
 
 export type SetSkillEnabledRequest = { enabled: boolean, };
 
@@ -64,4 +70,4 @@ export type McpServerListResponse = { servers: Array<McpServerDto>, };
 
 export type HealthResponse = { status: string, version: string, };
 
-export type SseEvent = { "type": "message_start", role: string, text?: string, } | { "type": "text_start", contentIndex: number, } | { "type": "text_delta", contentIndex: number, delta: string, } | { "type": "text_end", contentIndex: number, content: string, } | { "type": "thinking_start", contentIndex: number, } | { "type": "thinking_delta", contentIndex: number, delta: string, } | { "type": "thinking_end", contentIndex: number, content: string, } | { "type": "tool_call_start", contentIndex: number, } | { "type": "tool_call_delta", contentIndex: number, delta: string, } | { "type": "tool_call_end", contentIndex: number, toolCallId: string, toolName: string, input?: unknown, } | { "type": "tool_call", toolCallId: string, toolName: string, input?: unknown, } | { "type": "tool_result", toolCallId: string, toolName: string, isError: boolean, output: string, details?: unknown, } | { "type": "message_end", role: string, } | { "type": "agent_end" } | { "type": "compaction_start" } | { "type": "compaction_done", tokensBefore: number, summary?: string, keptEntryId?: string, } | { "type": "error", message: string, };
+export type SseEvent = { "type": "run_start", runId: string, convId: string, agent: string, prompt: string, } | { "type": "message_start", role: string, text?: string, } | { "type": "text_start", contentIndex: number, } | { "type": "text_delta", contentIndex: number, delta: string, } | { "type": "text_end", contentIndex: number, content: string, } | { "type": "thinking_start", contentIndex: number, } | { "type": "thinking_delta", contentIndex: number, delta: string, } | { "type": "thinking_end", contentIndex: number, content: string, } | { "type": "tool_call_start", contentIndex: number, } | { "type": "tool_call_delta", contentIndex: number, delta: string, } | { "type": "tool_call_end", contentIndex: number, toolCallId: string, toolName: string, input?: unknown, } | { "type": "tool_call", toolCallId: string, toolName: string, input?: unknown, } | { "type": "tool_result", toolCallId: string, toolName: string, isError: boolean, output: string, details?: unknown, } | { "type": "message_end", role: string, } | { "type": "agent_end" } | { "type": "compaction_start" } | { "type": "compaction_done", tokensBefore: number, summary?: string, keptEntryId?: string, } | { "type": "error", message: string, };

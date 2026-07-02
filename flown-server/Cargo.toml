@@ -60,9 +60,26 @@ dirs = "6.0.0"
 # TypeScript bindings generation (flown-server → frontend DTOs)
 ts-rs = { version = "11", features = ["serde-compat", "serde-json-impl"] }
 
+# ── Patched crates ───────────────────────────────────────────────────────
+# brush is vendored from oh-my-pi's fork (crates/vendor/brush-*), which adds a
+# cancel-token plumbing layer onto ExecutionParameters/ExecutionContext
+# (`set_cancel_token`, `cancel_token`, `is_cancelled`). The crates.io 0.5.0
+# release lacks these; the builtins we vendor (sleep/timeout/nohup, the uutils
+# driver) depend on them, so we redirect the registry names to our local
+# copies. brush-core/brush-builtins are intentionally NOT workspace members
+# (they keep their own normalized manifests + lint policy), exactly mirroring
+# oh-my-pi's exclude + patch layout.
+[patch.crates-io]
+brush-core = { path = "vendor/brush-core" }
+brush-builtins = { path = "vendor/brush-builtins" }
+
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = "s"
-panic = "abort"
+# MUST be "unwind": the vendored uutils driver (`coreutils::run_caught`) wraps
+# each utility in `catch_unwind` so a uu_* panic is reported as an in-shell
+# error instead of aborting the agent backend. With "abort", `catch_unwind`
+# cannot catch anything and any uu_* panic kills the whole process.
+panic = "unwind"
 strip = true

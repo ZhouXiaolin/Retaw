@@ -403,6 +403,7 @@ fn conversation_dto_from_metadata(m: flown_agent::JsonlSessionMetadata) -> dto::
         created_at: m.base.created_at,
         cwd: m.cwd,
         name: m.name,
+        parent_session_path: m.parent_session_path,
     }
 }
 
@@ -785,6 +786,140 @@ pub async fn prompt(
     });
 
     // Convert the channel into an SSE stream. `[DONE]` ends the stream.
+    let stream = async_stream::stream! {
+        while let Ok(payload) = rx.recv_async().await {
+            if payload == "[DONE]" {
+                yield Ok::<_, std::io::Error>(SseAxumEvent::default().data("[DONE]"));
+                break;
+            }
+            yield Ok::<_, std::io::Error>(SseAxumEvent::default().data(payload));
+        }
+    };
+
+    Sse::new(stream.boxed())
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+// ── Subagents ───────────────────────────────────────────────────────────
+//
+// `GET /api/agents` lists available templates; `POST /api/agents/run` spawns
+// a headless subagent and streams its activity back as the same SSE shape a
+// conversation turn uses. The parent agent reaches this via curl from its bash
+// tool, so the endpoint lives outside the `/projects/.../conversations` tree.
+
+#[derive(Deserialize)]
+pub struct AgentsQuery {
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+/// `GET /api/agents` — list subagent templates (built-in + user-defined).
+pub async fn list_agents(
+    State(state): State<SharedState>,
+    Query(q): Query<AgentsQuery>,
+) -> Response {
+    let agents = state.list_agent_templates(q.cwd.as_deref()).await;
+    (StatusCode::OK, Json(dto::AgentListResponse { agents })).into_response()
+}
+
+/// `POST /api/agents/run` — run a subagent to completion, streaming its
+/// activity as SSE. Errors before the stream starts (unknown agent, build
+/// failure) map to 4xx/5xx; once streaming, failures surface as `error` SSE
+/// events followed by `[DONE]`.
+pub async fn run_agent(
+    State(state): State<SharedState>,
+    Json(req): Json<dto::AgentRunRequest>,
+) -> Response {
+    // Resolve the template by name.
+    let template = match state
+        .load_agent_templates(req.cwd.as_deref())
+        .await
+        .into_iter()
+        .find(|a| a.name == req.agent)
+    {
+        Some(t) => t,
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                format!("unknown subagent: {}", req.agent),
+            )
+                .into_response();
+        }
+    };
+
+    let agent_name = template.name.clone();
+    let prompt_text = req.prompt.clone();
+    let run_id = flown_agent::create_session_id();
+
+    // Link the subagent back to its parent's conversation unless the caller
+    // named one explicitly. The parent is whichever harness in the same project
+    // is mid-turn right now (its bash `curl` is blocking on this very request).
+    let project_id = state.resolve_project_for_cwd(req.cwd.as_deref());
+    let mut req = req;
+    if req.parent_session_path.is_none() {
+        if let Some(pid) = &project_id {
+            if let Some(parent) = state.resolve_parent_session_path(pid).await {
+                req.parent_session_path = Some(parent);
+            }
+        }
+    }
+
+    let (harness, conv_id) = match state.build_subagent_harness(&template, &req).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+    };
+
+    let (tx, rx) = flume::bounded::<String>(128);
+
+    // First event: announce the conversation id this run created, so the
+    // frontend can open it as a tab (live tail + history replay). The parent
+    // agent's curl consumes but ignores this.
+    let _ = tx.send(
+        SseEvent::RunStart {
+            run_id: run_id.clone(),
+            conv_id: conv_id.clone(),
+            agent: agent_name.clone(),
+            prompt: prompt_text.clone(),
+        }
+        .to_json(),
+    );
+
+    // Subscribe BEFORE prompting so no events are lost. Same bridging as the
+    // conversation prompt handler — the frontend reuses one SSE renderer.
+    let tx_for_sub = tx.clone();
+    let _unsubscribe = harness.subscribe(move |event, _signal| {
+        let tx = tx_for_sub.clone();
+        Box::pin(async move {
+            for sse in SseEvent::from_harness(&event) {
+                let _ = tx.send(sse.to_json());
+            }
+            if matches!(event, flown_agent::AgentHarnessEvent::AgentEnd { .. }) {
+                let _ = tx.send("[DONE]".to_string());
+            }
+        })
+    });
+
+    let harness_clone = harness.clone();
+    let prompt = req.prompt.clone();
+    let _run = tokio::spawn(async move {
+        // On success the subscriber above already closes the stream on
+        // `AgentEnd` → `[DONE]`. We only need to intervene on a turn error
+        // (busy/aborted/provider): then no `AgentEnd` is emitted, so we
+        // surface an `error` event and emit the terminal marker ourselves.
+        if let Err(e) = harness_clone.prompt(&prompt, None).await {
+            let _ = tx.send(
+                SseEvent::Error {
+                    message: format!("Subagent failed: {e}"),
+                }
+                .to_json(),
+            );
+            let _ = tx.send("[DONE]".to_string());
+        }
+    });
+
     let stream = async_stream::stream! {
         while let Ok(payload) = rx.recv_async().await {
             if payload == "[DONE]" {

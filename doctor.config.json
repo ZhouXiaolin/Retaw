@@ -1,0 +1,12 @@
+{
+  "$schema": "https://www.react.doctor/docs/configuration/config-files",
+  "_comment": "React Doctor config. Every rule below is enabled — findings the team has reviewed as intentional are suppressed at the call site with `// react-doctor-disable-next-line <rule>` (react-doctor's native directive, which IS reliable in v0.5.8 — the old note about inline comments being broken was a stale misunderstanding of issue #158/#159; the native form works). Only ONE rule stays globally disabled: `deslop/unused-dependency`, because it flags Tauri runtime deps used via tauri.conf.json/capabilities rather than import sites, and its finding lands on package.json:0 where no inline comment can attach. Keeping this list to a single entry means future regressions on all other rules are still caught.",
+  "ignore": {
+    "rules": [
+      "deslop/unused-dependency"
+    ],
+    "_rules_rationale": {
+      "deslop/unused-dependency": "@tauri-apps/api and @tauri-apps/plugin-opener are runtime deps of the Tauri desktop shell (consumed via tauri.conf.json / capabilities, not import sites), so react-doctor — which only inspects imports — always reports them as unused. The finding is reported at package.json:0, where no inline disable comment can attach, so the rule must be disabled project-wide. Every other reviewed-as-intentional finding is suppressed inline at its source instead (see the `react-doctor-disable-next-line` comments), so those rules remain active and will catch real future regressions."
+    }
+  }
+}

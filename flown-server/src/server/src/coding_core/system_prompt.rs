@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use super::agents::AgentTemplate;
 use super::skills::Skill;
 
 pub const DEFAULT_SYSTEM_PROMPT_SENTINEL: &str = "You are Flown coding agent.";
@@ -40,6 +41,14 @@ pub struct BuildSystemPromptOptions {
     /// Kept as a pre-rendered string so the protocol text lives in one place
     /// (`state.rs::brain_protocol_section`) rather than being assembled here.
     pub brain_section: Option<String>,
+    /// Subagent templates available for delegation. When non-empty, an
+    /// `<available_subagents>` block is appended to the prompt teaching the
+    /// parent agent how to spawn one over the HTTP bridge. Rendered against
+    /// `subagents_base_url`.
+    pub agents: Vec<AgentTemplate>,
+    /// Base URL for the subagent HTTP bridge (`POST {base}/api/agents/run`).
+    /// Ignored when `agents` is empty.
+    pub subagents_base_url: Option<String>,
 }
 
 impl Default for BuildSystemPromptOptions {
@@ -56,6 +65,8 @@ impl Default for BuildSystemPromptOptions {
             context_files: Vec::new(),
             skills: Vec::new(),
             brain_section: None,
+            agents: Vec::new(),
+            subagents_base_url: None,
         }
     }
 }
@@ -72,6 +83,20 @@ pub async fn build_system_prompt(options: BuildSystemPromptOptions) -> String {
 
     let skills = &options.skills;
 
+    // Subagents block (teaches the parent agent to delegate over the HTTP
+    // bridge). Rendered once, spliced into both prompt paths.
+    let subagents_section = match (&options.agents, &options.subagents_base_url) {
+        (agents, Some(base_url)) if !agents.is_empty() => {
+            let block = super::agents::format_agents_for_system_prompt(agents, base_url);
+            if block.is_empty() {
+                String::new()
+            } else {
+                format!("\n\n{block}")
+            }
+        }
+        _ => String::new(),
+    };
+
     let prompt = if let Some(custom_prompt) = options.custom_prompt {
         let mut prompt = custom_prompt;
         prompt.push_str(&append_section);
@@ -86,6 +111,7 @@ pub async fn build_system_prompt(options: BuildSystemPromptOptions) -> String {
             prompt.push_str(brain);
         }
 
+        prompt.push_str(&subagents_section);
         append_date_and_cwd(&mut prompt, &date, &prompt_cwd);
         prompt
     } else {
@@ -114,6 +140,7 @@ Project context may provide additional instructions below.",
             prompt.push_str(brain);
         }
 
+        prompt.push_str(&subagents_section);
         append_date_and_cwd(&mut prompt, &date, &prompt_cwd);
 
         prompt

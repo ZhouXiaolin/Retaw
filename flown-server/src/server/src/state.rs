@@ -8,8 +8,9 @@ use crate::env::RealEnv;
 use crate::project::ProjectStore;
 use anyhow::{Context, Result};
 use flown_agent::{
-    AgentHarness, AgentHarnessOptions, AgentHarnessResources, JsonlSessionListOptions,
-    JsonlSessionMetadata, JsonlSessionRepo, Session, SessionRepo, SystemPromptConfig,
+    AgentHarness, AgentHarnessOptions, AgentHarnessResources, JsonlSessionCreateOptions,
+    JsonlSessionListOptions, JsonlSessionMetadata, JsonlSessionRepo, Session, SessionRepo,
+    SystemPromptConfig,
 };
 use flown_ai::{Model, ThinkingLevel, get_model, register_built_in_api_providers};
 use flown_brain::BrainStore;
@@ -32,6 +33,11 @@ pub struct AppState {
     pub brain: Arc<BrainStore>,
     /// Live harnesses.
     harnesses: RwLock<HashMap<ConvKey, Arc<AgentHarness>>>,
+    /// JSONL path for each live conversation (parallel to `harnesses`). Lets a
+    /// subagent run link back to its parent's conversation without the parent
+    /// agent needing to know its own session path (it can't see it from its
+    /// prompt). The run endpoint picks the currently-running harness as parent.
+    session_paths: RwLock<HashMap<ConvKey, String>>,
     /// Global, shared MCP manager (lazy-connected). All harnesses' MCP
     /// capabilities are surfaced as virtual skills and reached over the HTTP
     /// bridge (`POST /api/mcp/{server}/call`) backed by this one instance, so
@@ -78,6 +84,7 @@ impl AppState {
             base_env,
             brain,
             harnesses: RwLock::new(HashMap::new()),
+            session_paths: RwLock::new(HashMap::new()),
             mcp,
         }))
     }
@@ -180,6 +187,16 @@ impl AppState {
         let session = repo.open(meta.clone()).await.context("opening session")?;
         let ctx = session.build_context().await;
 
+        // Cache the JSONL path so a subagent run can link back to this
+        // conversation as its parent (see `resolve_parent_session_path`).
+        self.session_paths.write().insert(
+            ConvKey {
+                project_id: project_id.to_string(),
+                conv_id: conv_id.to_string(),
+            },
+            meta.path.clone(),
+        );
+
         // Resolve model: prefer the one recovered from history, else default.
         let model = ctx
             .model
@@ -236,6 +253,10 @@ impl AppState {
 
         let brain_section = brain_protocol_section(&base_url, &project_id);
 
+        // Load subagent templates alongside skills so the parent agent learns
+        // how to delegate over the HTTP bridge. Same scan roots.
+        let agents = self.load_agent_templates(Some(cwd)).await;
+
         coding_core::system_prompt::build_system_prompt(
             coding_core::system_prompt::BuildSystemPromptOptions {
                 cwd: cwd.to_string(),
@@ -247,6 +268,8 @@ impl AppState {
                     Some(config.system_prompt_extra)
                 },
                 brain_section: Some(brain_section),
+                agents,
+                subagents_base_url: Some(base_url),
                 ..Default::default()
             },
         )
@@ -490,6 +513,7 @@ impl AppState {
     /// the new state.
     fn evict_all(&self) {
         self.harnesses.write().clear();
+        self.session_paths.write().clear();
     }
 
     /// Drop a cached harness (e.g. after delete).
@@ -499,6 +523,219 @@ impl AppState {
             conv_id: conv_id.to_string(),
         };
         self.harnesses.write().remove(&key);
+        self.session_paths.write().remove(&key);
+    }
+
+    // ── Subagents ───────────────────────────────────────────────────────
+    //
+    // Subagents are headless single-turn harnesses spawned by the parent agent
+    // over `POST /api/agents/run`. They run independently (their own in-memory
+    // session, restricted tool set, custom system prompt from a template) and
+    // return their final assistant text as the result. See
+    // `coding_core::agents` for the template loader.
+
+    /// Resolve the subagent template scan roots: always `~/.flown/agents`, plus
+    /// a project-local `.claude/agents` when a `cwd` is given. Mirrors
+    /// `skills_dirs`.
+    fn agents_dirs(&self, cwd: Option<&str>) -> Vec<String> {
+        let mut dirs = Vec::with_capacity(2);
+        let home_agents_dir = home_dir()
+            .map(|h| h.join(".flown").join("agents"))
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| ".flown/agents".to_string());
+        dirs.push(home_agents_dir);
+        if let Some(cwd) = cwd {
+            dirs.push(
+                std::path::Path::new(cwd)
+                    .join(".claude")
+                    .join("agents")
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+        dirs
+    }
+
+    /// Load subagent templates from disk. Non-fatal: a missing/unreadable dir
+    /// yields no templates.
+    pub async fn load_agent_templates(
+        &self,
+        cwd: Option<&str>,
+    ) -> Vec<coding_core::agents::AgentTemplate> {
+        let dirs = self.agents_dirs(cwd);
+        let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+        coding_core::agents::load_agent_templates(&refs)
+            .await
+            .unwrap_or_default()
+    }
+
+    /// List templates for the UI / `GET /api/agents`.
+    pub async fn list_agent_templates(&self, cwd: Option<&str>) -> Vec<crate::dto::AgentDto> {
+        self.load_agent_templates(cwd)
+            .await
+            .into_iter()
+            .map(|a| crate::dto::AgentDto {
+                name: a.name,
+                description: a.description,
+                tools: a.tools,
+            })
+            .collect()
+    }
+
+    /// Build a sub-harness for one delegation. A subagent is *just another
+    /// conversation* — same JSONL session, same harness — the only differences
+    /// from a normal conversation are a restricted tool set, a custom system
+    /// prompt (the template body), and a `parent_session_path` linking it back
+    /// to the conversation that spawned it (so the sidebar can hide it). The
+    /// harness is cached like any other, so the frontend can open it as a tab,
+    /// replay its history, and tail its live progress while the parent's `curl`
+    /// blocks on the run.
+    ///
+    /// Returns the cached harness and the new conversation id.
+    pub async fn build_subagent_harness(
+        &self,
+        template: &coding_core::agents::AgentTemplate,
+        req: &crate::dto::AgentRunRequest,
+    ) -> Result<(Arc<AgentHarness>, String)> {
+        // Resolve the cwd: explicit request > server cwd.
+        let cwd = req.cwd.clone().unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| ".".to_string())
+        });
+
+        // Resolve the project from cwd — subagents belong to the same project
+        // as their parent, so their conversation lives in the same session repo.
+        let project = self
+            .project_store
+            .list()
+            .into_iter()
+            .find(|p| p.cwd == cwd)
+            .ok_or_else(|| anyhow::anyhow!("no project registered for cwd: {cwd}"))?;
+        let repo = self.session_repo(&project.id)?;
+
+        // Create a real, persisted conversation. `parent_session_path` links it
+        // to the spawning conversation so the sidebar filters it out.
+        let session = repo
+            .create(JsonlSessionCreateOptions {
+                id: None,
+                cwd: cwd.clone(),
+                parent_session_path: req.parent_session_path.clone(),
+            })
+            .await
+            .context("creating subagent conversation")?;
+        let conv_id = session_session_id(&session);
+
+        // Resolve model: request > template frontmatter > server default.
+        let model = req
+            .model
+            .as_ref()
+            .and_then(|m| get_model(&m.provider, &m.model_id))
+            .or_else(|| {
+                template.model.as_ref().and_then(|spec| {
+                    let (provider, model_id) = spec.split_once('/')?;
+                    get_model(provider, model_id)
+                })
+            })
+            .unwrap_or_else(Self::default_model);
+
+        let thinking = req
+            .thinking_level
+            .as_deref()
+            .or(template.thinking_level.as_deref())
+            .map(parse_thinking_level)
+            .unwrap_or(ThinkingLevel::Off);
+
+        // Real env scoped to the chosen cwd.
+        let env: Arc<RealEnv> = Arc::new(self.base_env.with_cwd(&cwd));
+        let tool_env: Arc<dyn flown_agent::ExecutionEnv> = env.clone();
+        let mut all_tools = coding_core::tools::built_in_coding_tools(tool_env.clone());
+
+        // Apply the template's tool allowlist when present. Unknown names are
+        // dropped; an empty resulting set keeps everything (defensive — an empty
+        // allowlist is treated as "all" rather than stranding the subagent).
+        if let Some(names) = &template.tools {
+            let allowed: HashSet<&str> = names.iter().map(String::as_str).collect();
+            let filtered: Vec<_> = all_tools
+                .iter()
+                .filter(|t| allowed.contains(t.name.as_str()))
+                .cloned()
+                .collect();
+            if !filtered.is_empty() {
+                all_tools = filtered;
+            }
+        }
+
+        let options = AgentHarnessOptions {
+            env: tool_env,
+            session,
+            tools: all_tools,
+            resources: Some(AgentHarnessResources::default()),
+            system_prompt: SystemPromptConfig::Static(template.content.clone()),
+            get_api_key_and_headers: Some(std::sync::Arc::new(|m: &Model| {
+                get_api_key_and_headers(m)
+            })),
+            stream_options: None,
+            model,
+            thinking_level: Some(thinking),
+            active_tool_names: None,
+            steering_mode: None,
+            follow_up_mode: None,
+        };
+        let harness = Arc::new(AgentHarness::new(options));
+
+        // Cache it under its own ConvKey so the frontend can resolve the same
+        // harness (history replay, live tail) via the normal conversation paths.
+        let key = ConvKey {
+            project_id: project.id.clone(),
+            conv_id: conv_id.clone(),
+        };
+        self.harnesses.write().insert(key.clone(), harness.clone());
+
+        Ok((harness, conv_id))
+    }
+
+    /// Resolve the project id for a cwd, if a project is registered for it.
+    /// Used by the subagent run endpoint to scope parent resolution.
+    pub fn resolve_project_for_cwd(&self, cwd: Option<&str>) -> Option<String> {
+        let cwd = cwd?;
+        self.project_store
+            .list()
+            .into_iter()
+            .find(|p| p.cwd == cwd)
+            .map(|p| p.id)
+    }
+
+    /// Find the conversation that spawned a subagent run, so the subagent's
+    /// conversation can link back to it (and stay hidden from the sidebar).
+    ///
+    /// The parent agent's `curl` is a blocking bash call, so while the run is
+    /// being served the parent harness is mid-turn (`phase == Turn`). Of all the
+    /// live harnesses in the same project, exactly one is in that state — it's
+    /// the parent. Returns its JSONL path, or `None` if no parent is running
+    /// (e.g. a run triggered directly, not from an agent turn).
+    pub async fn resolve_parent_session_path(&self, project_id: &str) -> Option<String> {
+        // Snapshot the candidate (key, path, harness) tuples while holding the
+        // locks, then drop the guards BEFORE awaiting `phase()` — a
+        // parking_lot guard held across `.await` would make the handler's
+        // future non-Send and break axum's `Handler` bound.
+        let candidates: Vec<(String, Arc<AgentHarness>)> = {
+            let paths = self.session_paths.read();
+            let harnesses = self.harnesses.read();
+            paths
+                .iter()
+                .filter(|(key, _)| key.project_id == project_id)
+                .filter_map(|(key, path)| {
+                    harnesses.get(key).map(|h| (path.clone(), h.clone()))
+                })
+                .collect()
+        };
+        for (path, harness) in candidates {
+            if harness.phase().await != flown_agent::AgentHarnessPhase::Idle {
+                return Some(path);
+            }
+        }
+        None
     }
 }
 

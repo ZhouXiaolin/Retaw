@@ -289,6 +289,10 @@ function StreamingHighlightedCode({ code, lang }: { code: string; lang?: string 
     const newlines = countNewlines(code);
     if (newlines - committed.newlines < STREAMING_CODE_RELIGHT_LINES) return;
     const prefix = sliceThroughNewline(code, newlines - 1);
+    // `committed` is NOT derived state — it's a deliberately-lagging highlight
+    // cache: the highlighted prefix intentionally trails the streaming text and
+    // only re-highlights once enough new lines accumulate (see STREAMING_CODE_RELIGHT_LINES).
+    // react-doctor-disable-next-line no-derived-state, no-chain-state-updates
     setCommitted({
       html: highlightCodeCached(prefix, lang),
       newlines: Math.max(0, newlines - 1),
@@ -302,6 +306,9 @@ function StreamingHighlightedCode({ code, lang }: { code: string; lang?: string 
     <pre className="streaming-code-block scrollbar-inset my-3 overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-surface-dark-elevated)] bg-[var(--color-surface-dark)] p-4 text-[var(--color-on-dark)]">
       <code className="block font-mono text-[13px] leading-relaxed">
         {lang ? <span className="streaming-code-lang">{lang}{"\n"}</span> : null}
+        {/* Trusted HTML: `committed.html` is produced by highlight.js from the
+            code string, never from user-controlled markup. */}
+        {/* react-doctor-disable-next-line dangerous-html-sink */}
         <span className="streaming-code-body" dangerouslySetInnerHTML={{ __html: committed.html }} />
         {tail ? <span className="streaming-code-tail">{tail}</span> : null}
       </code>
@@ -371,6 +378,9 @@ function renderStreamingMarkdown(text: string): ReactNode[] {
     const content = paragraph.join("\n");
     nodes.push(
       <p key={`p-${nodes.length}`} className="my-2 whitespace-pre-wrap">
+        {/* renderInlineStreamingText returns plain (stateless) elements pushed
+            into a cached array — no component identity to remount. */}
+        {/* react-doctor-disable-next-line no-render-in-render */}
         {renderInlineStreamingText(content)}
       </p>,
     );
@@ -411,6 +421,7 @@ function renderStreamingMarkdown(text: string): ReactNode[] {
     if (parsed.type === "heading") {
       nodes.push(
         <h3 key={`h-${nodes.length}`} className="mt-3 mb-1 font-display text-[16px]">
+          {/* react-doctor-disable-next-line no-render-in-render */}
           {renderInlineStreamingText(parsed.content)}
         </h3>,
       );
@@ -420,6 +431,7 @@ function renderStreamingMarkdown(text: string): ReactNode[] {
     if (parsed.type === "blockquote") {
       nodes.push(
         <blockquote key={`bq-${nodes.length}`} className="border-l-2 border-[var(--color-hairline)] pl-3 text-[var(--color-muted)]">
+          {/* react-doctor-disable-next-line no-render-in-render */}
           {renderInlineStreamingText(parsed.content)}
         </blockquote>,
       );
@@ -429,7 +441,10 @@ function renderStreamingMarkdown(text: string): ReactNode[] {
     nodes.push(
       <div key={`li-${nodes.length}`} className="my-0.5 flex gap-2 pl-1">
         <span className="select-none text-[var(--color-muted-soft)]">{parsed.marker}</span>
-        <span className="min-w-0">{renderInlineStreamingText(parsed.content)}</span>
+        <span className="min-w-0">
+          {/* react-doctor-disable-next-line no-render-in-render */}
+          {renderInlineStreamingText(parsed.content)}
+        </span>
       </div>,
     );
   }
@@ -690,7 +705,7 @@ function highlightCodeCached(code: string, lang?: string) {
 
 function MermaidBlock({ source }: { source: string }) {
   const rawId = useId();
-  const id = useMemo(() => `mermaid-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`, [rawId]);
+  const id = `mermaid-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {

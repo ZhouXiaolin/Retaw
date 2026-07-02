@@ -5,10 +5,14 @@
 //! Public entry point: [`start_backend`].
 pub mod api_key;
 pub mod bridge;
+pub mod builtins_extra;
 pub mod coding_core;
 pub mod config;
+pub mod coreutils;
+pub mod curl_builtin;
 pub mod dto;
 pub mod env;
+pub mod fd;
 pub mod project;
 pub mod routes;
 pub mod state;
@@ -54,6 +58,8 @@ pub async fn start_backend(config: BackendConfig) -> Result<()> {
         .route("/api/mcp", get(routes::list_mcp_servers))
         .route("/api/mcp/{server}/call", post(routes::mcp_call))
         .route("/api/mcp/{name}", patch(routes::set_mcp_server_disabled))
+        .route("/api/agents", get(routes::list_agents))
+        .route("/api/agents/run", post(routes::run_agent))
         .route("/api/projects", get(routes::list_projects))
         .route("/api/projects/ensure", post(routes::ensure_project))
         .route(

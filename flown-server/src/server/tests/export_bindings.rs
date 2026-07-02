@@ -13,13 +13,14 @@
 //! hoists `type` aliases regardless.
 use flown_server::bridge::SseEvent;
 use flown_server::dto::{
-    BranchNodeDto, BranchRole, BranchTreeResponse, CompactionInfoDto, ConfiguredProvider,
-    ConversationDto, ConversationHistoryResponse, ConversationListResponse,
-    CreateConversationRequest, EnsureProjectRequest, HealthResponse, HistoryMessageDto,
-    McpCallRequest, McpCallResponse, McpServerDto, McpServerListResponse, McpToolDto,
-    ModelListResponse, ModelRef, ModelSummary, ProjectDto, ProjectListResponse, PromptRequest,
-    ProviderListResponse, RuntimeConfigResponse, SetLeafRequest, SetMcpServerDisabledRequest,
-    SetSkillEnabledRequest, SkillDto, SkillListResponse, UpdateProjectRequest,
+    AgentDto, AgentListResponse, AgentRunRequest, BranchNodeDto, BranchRole, BranchTreeResponse,
+    CompactionInfoDto, ConfiguredProvider, ConversationDto, ConversationHistoryResponse,
+    ConversationListResponse, CreateConversationRequest, EnsureProjectRequest, HealthResponse,
+    HistoryMessageDto, McpCallRequest, McpCallResponse, McpServerDto, McpServerListResponse,
+    McpToolDto, ModelListResponse, ModelRef, ModelSummary, ProjectDto, ProjectListResponse,
+    PromptRequest, ProviderListResponse, RuntimeConfigResponse, SetLeafRequest,
+    SetMcpServerDisabledRequest, SetSkillEnabledRequest, SkillDto, SkillListResponse,
+    UpdateProjectRequest,
 };
 use std::path::PathBuf;
 use ts_rs::TS;
@@ -47,6 +48,9 @@ fn export_bindings() {
         ProviderListResponse::decl(),
         ModelListResponse::decl(),
         SkillListResponse::decl(),
+        AgentDto::decl(),
+        AgentListResponse::decl(),
+        AgentRunRequest::decl(),
         SetSkillEnabledRequest::decl(),
         SetMcpServerDisabledRequest::decl(),
         ProjectListResponse::decl(),

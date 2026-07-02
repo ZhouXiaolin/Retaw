@@ -28,3 +28,16 @@ serde_json = "1"
 # it on a dedicated tokio runtime and keeps the handle alive.
 flown-server = { path = "../flown-server/src/server" }
 tokio = { version = "1", features = ["rt-multi-thread"] }
+
+# ── Patched crates ───────────────────────────────────────────────────────
+# flown-server vendors brush from oh-my-pi's fork (adds cancel-token plumbing
+# onto ExecutionParameters/ExecutionContext that the crates.io 0.5.0 release
+# lacks). `[patch]` does NOT propagate across a separate lockfile, and this
+# crate has its own Cargo.lock (it pulls flown-server by path but is not part of
+# its workspace), so we must re-declare the same patch here pointing at the
+# vendored copies — otherwise brush-core resolves to the crates.io original and
+# flown-server's builtins (which call `set_cancel_token`, reference the
+# `transparent_background_wrapper` field, etc.) fail to compile.
+[patch.crates-io]
+brush-core = { path = "../flown-server/vendor/brush-core" }
+brush-builtins = { path = "../flown-server/vendor/brush-builtins" }

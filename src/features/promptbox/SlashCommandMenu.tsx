@@ -12,6 +12,10 @@ import { BUILTIN_COMMANDS, isSkill, type SlashCommand } from "./slashCommands";
 
 export type { SlashCommand } from "./slashCommands";
 
+// Module-scope empty array so the `skills` default never gets a fresh identity
+// each render (which would invalidate the `catalog` useMemo below).
+const EMPTY_SKILLS: SlashCommand[] = [];
+
 interface SlashCommandMenuProps {
   /** Filtered query (the text after the leading "/"). */
   query: string;
@@ -38,7 +42,7 @@ export function SlashCommandMenu({
   onHighlightChange,
   onComplete,
   onClose,
-  skills = [],
+  skills = EMPTY_SKILLS,
   maxVisible = 5,
 }: SlashCommandMenuProps) {
   const { t } = useTranslation();

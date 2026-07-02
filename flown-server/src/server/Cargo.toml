@@ -33,6 +33,46 @@ similar = { workspace = true }
 dirs = { workspace = true }
 ts-rs = { workspace = true }
 
-[dev-dependencies]
+# Embedded shell interpreter. `brush-core` replaces the previous `sh -c` spawn
+# in `RealEnv::exec`: commands run through a long-lived brush `Shell` instance,
+# which lets us register in-process builtins (notably a `curl` builtin backed by
+# `reqwest`) so agent commands like `curl localhost:.../api/brain/...` no longer
+# fork `sh` + exec the system `curl`. brush is vendored from oh-my-pi's fork
+# (see the workspace `[patch.crates-io]`); we take the full default builtin set.
+brush-core = "0.5.0"
+brush-builtins = "0.2.0"
+# HTTP client for the in-process `curl` builtin (replaces exec'ing curl).
 reqwest = { workspace = true }
+# os_pipe + libc: capture brush output by wiring fd 1/2 to a pipe whose read end
+# is polled as a non-blocking tokio AsyncFd (mirrors pi-shell's capture path).
+os_pipe = "1.2"
+libc = "0.2"
+# Cancellation tokens plumbed into brush `ExecutionParameters` so timeout/abort
+# propagate into the running command. `CancellationToken` is exposed under the
+# `rt` feature (the existing `env.rs` already imports it with just `["rt"]`).
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
+# clap backs the `curl` builtin's argv parsing (mirrors brush-core's own usage).
+clap = { version = "4.6", features = ["derive"] }
+# globset + ignore: the from-scratch `fd` builtin's glob/ignore filtering.
+globset = "0.4"
+ignore = "0.4"
+regex = "1"
+# Vendored in-process uutils coreutils (cat/head/tail/grep/rg/ls/find/wc/sort/
+# mkdir/rm/mv/uniq) + the thread-local I/O shim they route through. See
+# `vendor/` and `coreutils.rs`. All run without forking a child process.
+pi_uu_grep = { path = "../../vendor/pi-uu-grep" }
+pi-uutils-ctx = { path = "../../vendor/pi-uutils-ctx" }
+uu_cat = { path = "../../vendor/uu-cat" }
+uu_find = { path = "../../vendor/uu-find" }
+uu_head = { path = "../../vendor/uu-head" }
+uu_ls = { path = "../../vendor/uu-ls" }
+uu_mkdir = { path = "../../vendor/uu-mkdir" }
+uu_mv = { path = "../../vendor/uu-mv" }
+uu_rm = { path = "../../vendor/uu-rm" }
+uu_sort = { path = "../../vendor/uu-sort" }
+uu_tail = { path = "../../vendor/uu-tail" }
+uu_uniq = { path = "../../vendor/uu-uniq" }
+uu_wc = { path = "../../vendor/uu-wc" }
+
+[dev-dependencies]
 tokio = { workspace = true }

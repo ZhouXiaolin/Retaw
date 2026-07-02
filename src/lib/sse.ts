@@ -33,12 +33,18 @@ export async function streamPrompt(
   let buffer = "";
 
   while (true) {
+    // Sequential reads are inherent to streaming — each chunk only arrives
+    // after the previous one; they can't be parallelized.
+    // react-doctor-disable-next-line async-await-in-loop
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
 
     // SSE frames are separated by a blank line. Process complete frames.
     let sep: number;
+    // indexOf finds the frame delimiter in the growing buffer; this is the
+    // SSE framing scan, not a repeated membership lookup to memoize in a Set.
+    // react-doctor-disable-next-line js-set-map-lookups
     while ((sep = buffer.indexOf("\n\n")) >= 0) {
       const frame = buffer.slice(0, sep);
       buffer = buffer.slice(sep + 2);

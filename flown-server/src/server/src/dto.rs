@@ -234,6 +234,11 @@ pub struct ConversationDto {
     pub cwd: String,
     #[ts(optional)]
     pub name: Option<String>,
+    /// JSONL path of the spawning conversation when this one was created by a
+    /// subagent run. The sidebar hides these; they're reached via the parent's
+    /// agent card → tab. `None` for normal conversations.
+    #[ts(optional)]
+    pub parent_session_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -268,6 +273,56 @@ pub struct PromptRequest {
 pub struct ModelRef {
     pub provider: String,
     pub model_id: String,
+}
+
+// ── Subagents (headless delegations over the HTTP bridge) ───────────────
+//
+// A subagent is spawned by the parent agent POSTing to `/api/agents/run`. The
+// run streams the subagent's activity back as SSE (same `SseEvent` shape as a
+// conversation turn), terminating with an `agent_end` carrying the final text.
+
+/// A subagent template as surfaced to the UI / `GET /api/agents`. Mirrors
+/// `coding_core::agents::AgentTemplate` minus the prompt body.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDto {
+    pub name: String,
+    pub description: String,
+    /// Tool allowlist; `null`/`undefined` ⇒ the full built-in set.
+    #[ts(optional)]
+    pub tools: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentListResponse {
+    pub agents: Vec<AgentDto>,
+}
+
+/// Body for `POST /api/agents/run`. The parent agent builds this curl from the
+/// `<available_subagents>` block in its system prompt.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunRequest {
+    /// Template name (`general-purpose`, `explore`, or a custom one).
+    pub agent: String,
+    /// Self-contained first prompt for the subagent (it sees no parent context).
+    pub prompt: String,
+    /// Working directory to run the subagent in. Should mirror the parent's cwd.
+    #[ts(optional)]
+    pub cwd: Option<String>,
+    /// Override model: `{ provider, modelId }`. Defaults to the template's, then
+    /// the server default.
+    #[ts(optional)]
+    pub model: Option<ModelRef>,
+    /// Override thinking level (off|minimal|low|medium|high|xhigh).
+    #[ts(optional)]
+    pub thinking_level: Option<String>,
+    /// JSONL path of the spawning conversation, so the subagent's conversation
+    /// is linked back to it (and hidden from the sidebar). Omitted ⇒ a
+    /// standalone conversation.
+    #[ts(optional)]
+    pub parent_session_path: Option<String>,
 }
 
 // ── Conversation history ────────────────────────────────────────────────

@@ -2,7 +2,7 @@
 // git branch · context usage. Interactive chips expose lightweight popovers for
 // model and thinking selection.
 import { ChevronRight, Folder, GitBranch, Hexagon, Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BrandMark } from "../../components/BrandMark";
 import { useApp } from "../../store/app";
@@ -191,12 +191,20 @@ function ModelPicker({
   onQuery: (query: string) => void;
   onPick: (model: ModelSummary) => void;
 }) {
+  // Focus the search field when the popover opens (equivalent to the old
+  // `autoFocus`, but explicit so it doesn't trip the no-autofocus rule, which
+  // guards against focus-stealing on full page load — this only mounts with
+  // the popover).
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    searchRef.current?.focus();
+  }, []);
   return (
     <div className={`status-popover status-popover-${placement} w-[360px]`}>
       <label className="flex h-10 items-center gap-2 border-b border-[var(--color-hairline)] px-3 text-[var(--color-muted-soft)]">
         <Search size={13} />
         <input
-          autoFocus
+          ref={searchRef}
           value={query}
           onChange={(e) => onQuery(e.target.value)}
           placeholder="Search models"
@@ -214,6 +222,7 @@ function ModelPicker({
                 const active = current?.provider === model.provider && current.modelId === model.id;
                 return (
                   <button
+                    type="button"
                     key={`${model.provider}/${model.id}`}
                     onClick={() => onPick(model)}
                     className={`flex w-full items-center justify-between gap-3 rounded-[var(--radius-md)] px-3 py-2 text-left text-[14px] leading-[1.55] ${
@@ -262,6 +271,7 @@ function ThinkingPicker({
     <div className={`status-popover status-popover-${placement} w-40 p-2`}>
       {levels.map((level) => (
         <button
+          type="button"
           key={level}
           onClick={() => onPick(level)}
           className={`block w-full rounded-[var(--radius-md)] px-3 py-2 text-left text-[14px] leading-[1.55] ${
@@ -292,16 +302,20 @@ function PopoverHost({
   // `click`) lets a click land on the other trigger or a sibling chip without
   // first toggling this popover back open — and avoids the race where `click`
   // fires the trigger's own handler before we get a chance to close.
+  // `onDismiss` is wrapped in an Effect Event: it always reads the latest prop
+  // but isn't a dependency, so the listeners subscribe once per `open` instead
+  // of re-binding on every parent render.
+  const onDismissEvent = useEffectEvent(onDismiss);
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
       const host = hostRef.current;
-      if (host && !host.contains(e.target as Node)) onDismiss();
+      if (host && !host.contains(e.target as Node)) onDismissEvent();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onDismiss();
+        onDismissEvent();
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -310,7 +324,7 @@ function PopoverHost({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open, onDismiss]);
+  }, [open]);
 
   return (
     <span ref={hostRef} className="relative inline-flex">

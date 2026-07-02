@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod mcp;
 pub mod skills;
 pub mod system_prompt;

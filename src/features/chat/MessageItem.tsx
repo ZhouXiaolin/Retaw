@@ -3,6 +3,8 @@ import { Check, Copy, GitBranch } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Markdown } from "../../components/Markdown";
 import { useAppOptional, type ChatEntry } from "../../store/app";
+import { AgentCard } from "./AgentCard";
+import { parseAgentCommand } from "./agentCommand";
 import { DiffView } from "./DiffView";
 
 export const MessageItem = memo(function MessageItem({ entry }: { entry: ChatEntry }) {
@@ -104,6 +106,8 @@ function AssistantActions({ entry }: { entry: ChatEntry }) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
 
+  // Unmount cleanup only; [] is correct — copyTimer is a stable ref.
+  // react-doctor-disable-next-line exhaustive-deps
   useEffect(() => {
     return () => {
       if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
@@ -239,6 +243,14 @@ function ThinkingMessage({ text }: { text: string }) {
 function ToolCallEntry({ entry }: { entry: Extract<ChatEntry, { kind: "tool" }> }) {
   const header = useMemo(() => formatToolCall(entry), [entry]);
 
+  // A `bash` invocation of the subagent run endpoint is rendered as an inline
+  // AgentCard instead of a bare `Bash(...)` line. The card owns the expandable
+  // subagent output (looked up by toolCallId), so the matching tool-result row
+  // is suppressed below.
+  if (entry.toolName === "bash" && parseAgentCommand(entry.input)) {
+    return <AgentCard entry={entry} />;
+  }
+
   if (entry.toolName === "write" && entry.body) {
     return (
       <div className="space-y-2">
@@ -272,6 +284,21 @@ function ToolResultEntry({ entry }: { entry: Extract<ChatEntry, { kind: "tool-re
     if (entry.toolName !== "edit" || entry.isError) return null;
     return detailsString(entry.details, "diff") ?? detailsString(entry.details, "patch");
   }, [entry.details, entry.isError, entry.toolName]);
+
+  // Suppress the raw output row when the matching tool call is a subagent
+  // invocation — the AgentCard (rendered on the tool row) owns that output.
+  const ctx = useAppOptional();
+  const isSubagentResult = useMemo(() => {
+    if (entry.toolName !== "bash") return false;
+    const messages = ctx?.state?.messages ?? [];
+    return messages.some(
+      (m) =>
+        m.kind === "tool" &&
+        m.toolCallId === entry.toolCallId &&
+        parseAgentCommand(m.input),
+    );
+  }, [ctx?.state?.messages, entry.toolCallId, entry.toolName]);
+  if (isSubagentResult) return null;
 
   if (diff) return <DiffView diff={diff} showLineNumbers={false} />;
 

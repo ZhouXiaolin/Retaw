@@ -19,6 +19,18 @@ use ts_rs::TS;
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SseEvent {
+    /// Emitted once at the start of a subagent run, carrying the id of the
+    /// conversation the run created. Lets the frontend open that conversation
+    /// as a tab (live tail + history replay). Only produced by the
+    /// `/api/agents/run` endpoint; the parent agent's curl ignores it.
+    RunStart {
+        #[serde(rename = "runId")]
+        run_id: String,
+        #[serde(rename = "convId")]
+        conv_id: String,
+        agent: String,
+        prompt: String,
+    },
     /// A message (user prompt echoed, or assistant turn starting).
     MessageStart {
         role: String,

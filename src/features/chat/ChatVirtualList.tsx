@@ -37,14 +37,16 @@ export function ChatVirtualList({ entries }: ChatVirtualListProps) {
   const outerRef = useRef<HTMLDivElement | null>(null);
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
-  const rowHeights = useRef(new Map<number, number>());
+  // Lazy-initialized so the Map isn't rebuilt on every render.
+  const rowHeights = useRef<Map<number, number> | null>(null);
+  if (rowHeights.current === null) rowHeights.current = new Map();
   const scrollFrame = useRef<number | null>(null);
   const followBottom = useRef(true);
   const suppressNextScroll = useRef(false);
   const previousEntryCount = useRef(0);
 
   const getItemSize = useCallback(
-    (index: number) => rowHeights.current.get(index) ?? ESTIMATED_ROW_HEIGHT,
+    (index: number) => rowHeights.current!.get(index) ?? ESTIMATED_ROW_HEIGHT,
     [],
   );
 
@@ -82,9 +84,9 @@ export function ChatVirtualList({ entries }: ChatVirtualListProps) {
   // the browser clamps against. Returns whether the height actually changed.
   const commitRowHeight = useCallback((index: number, height: number) => {
     const rounded = Math.ceil(height);
-    const previous = rowHeights.current.get(index);
+    const previous = rowHeights.current!.get(index);
     if (previous !== undefined && Math.abs(previous - rounded) < ROW_HEIGHT_EPSILON) return false;
-    rowHeights.current.set(index, rounded);
+    rowHeights.current!.set(index, rounded);
     listRef.current?.resetAfterIndex(index, true);
     return true;
   }, []);
@@ -101,7 +103,10 @@ export function ChatVirtualList({ entries }: ChatVirtualListProps) {
   }, []);
 
   const scheduleScrollToBottom = useCallback((force = false) => {
-    if ((!force && !followBottom.current) || entries.length === 0 || scrollFrame.current !== null) return;
+    // Read entries via the ref (not the closure-captured `entries`) so this
+    // callback — which is created once and memoized on [stickToBottom] — sees
+    // the current length instead of the initial empty list.
+    if ((!force && !followBottom.current) || entriesRef.current.length === 0 || scrollFrame.current !== null) return;
 
     scrollFrame.current = requestAnimationFrame(() => {
       scrollFrame.current = null;
@@ -160,9 +165,12 @@ export function ChatVirtualList({ entries }: ChatVirtualListProps) {
     scheduleScrollToBottom(shouldStickToLatest);
   }, [entries.length, lastEntryRenderKey, scheduleScrollToBottom, shouldStickToLatest]);
 
+  // Imperative pruning of the ref-based height cache when the list shrinks —
+  // the standard pattern for ref caches, not derived render state.
   useEffect(() => {
-    for (const index of rowHeights.current.keys()) {
-      if (index >= entries.length) rowHeights.current.delete(index);
+    for (const index of rowHeights.current!.keys()) {
+      // react-doctor-disable-next-line no-event-handler
+      if (index >= entries.length) rowHeights.current!.delete(index);
     }
     listRef.current?.resetAfterIndex(Math.max(0, entries.length - 1), false);
   }, [entries.length]);
@@ -171,6 +179,8 @@ export function ChatVirtualList({ entries }: ChatVirtualListProps) {
     scheduleScrollToBottom(shouldStickToLatest);
   }, [entries, scheduleScrollToBottom, shouldStickToLatest]);
 
+  // Unmount cleanup only; [] is correct — scrollFrame is a stable ref.
+  // react-doctor-disable-next-line exhaustive-deps
   useEffect(() => {
     return () => {
       if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
