@@ -8,15 +8,24 @@
 // build this still works (the webview handles blob downloads); a future native
 // file-save dialog could replace the anchor click.
 import type { DataRecord, Table } from "./types";
-import { evaluateFormulas } from "./formula/engine";
+import { computeDerivedMap } from "./store";
 
-/** Resolve a table's records with formula values overlaid (source values are
- *  already in the raw cells). Exported so CSV matches the rendered grid. */
-export function resolveRecords(table: Table): DataRecord[] {
-  const { formulaValues } = evaluateFormulas(table);
+/** Resolve a table's records with derived values overlaid (source values are
+ *  already in the raw cells). Exported so CSV matches the rendered grid.
+ *
+ *  Shares the two-layer derived computation with `useDerivedRecords` via
+ *  `computeDerivedMap`, so export and screen never drift. The optional `tables`
+ *  map is needed only when the table has rollup fields (rollup does a
+ *  cross-table reverse lookup); without it, rollup columns stay empty in the
+ *  export. */
+export function resolveRecords(
+  table: Table,
+  tables?: Record<string, Table>,
+): DataRecord[] {
+  const derived = computeDerivedMap(table, tables ?? { [table.id]: table });
   return table.records.map((r) => {
-    const fv = formulaValues[r.id];
-    return fv ? { id: r.id, cells: { ...r.cells, ...fv } } : r;
+    const d = derived.get(r.id);
+    return d ?? r;
   });
 }
 
@@ -30,9 +39,10 @@ function csvCell(v: unknown): string {
 }
 
 /** Export the table as CSV (header row = field names, one row per record).
- *  Uses resolved values so formula/source cells appear computed. */
-export function exportCsv(table: Table): string {
-  const records = resolveRecords(table);
+ *  Uses resolved values so formula/source/rollup cells appear computed. Pass
+ *  `tables` so rollup columns resolve (cross-table reverse lookup). */
+export function exportCsv(table: Table, tables?: Record<string, Table>): string {
+  const records = resolveRecords(table, tables);
   const header = table.fields.map((f) => csvCell(f.name)).join(",");
   const lines = [header];
   for (const r of records) {
@@ -67,9 +77,10 @@ function slugify(name: string): string {
   return name.replace(/[^\w\u4e00-\u9fa5.-]+/g, "_").replace(/^_+|_+$/g, "") || "table";
 }
 
-/** Convenience: export + download CSV. */
-export function downloadCsv(table: Table): void {
-  downloadFile(exportCsv(table), `${slugify(table.name)}.csv`, "text/csv;charset=utf-8");
+/** Convenience: export + download CSV. Pass `tables` so rollup columns
+ *  resolve. */
+export function downloadCsv(table: Table, tables?: Record<string, Table>): void {
+  downloadFile(exportCsv(table, tables), `${slugify(table.name)}.csv`, "text/csv;charset=utf-8");
 }
 
 /** Convenience: export + download JSON. */

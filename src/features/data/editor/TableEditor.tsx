@@ -36,6 +36,9 @@ export function TableEditor({ table }: { table: Table }) {
   const setActiveView = useDataStore((s) => s.setActiveView);
   const deleteView = useDataStore((s) => s.deleteView);
   const renameView = useDataStore((s) => s.renameView);
+  /** The full table map — forwarded to the exporter so rollup columns (which
+   *  reverse-look-up other tables) resolve in CSV exports. */
+  const tables = useDataStore((s) => s.tables);
 
   const [renamingTable, setRenamingTable] = useState(false);
   const [nameDraft, setNameDraft] = useState(table.name);
@@ -125,7 +128,7 @@ export function TableEditor({ table }: { table: Table }) {
                 <button
                   type="button"
                   onClick={() => {
-                    downloadCsv(table);
+                    downloadCsv(table, tables);
                     setExportOpen(false);
                   }}
                   className="flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-2 text-left text-[13px] text-[var(--color-ink)] hover:bg-[var(--color-surface-card)]"

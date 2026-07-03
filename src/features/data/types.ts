@@ -12,10 +12,12 @@
 /** The rich field-type vocabulary. Each type has its own cell renderer/editor
  *  (see `views/CellRenderer.tsx`) and its own sort/parse rules.
  *
- *  `formula` and `source` are *derived* types: their cell values are not
- *  user-entered. `formula` evaluates a Hyperformula expression over sibling
- *  cells in the same record; `source` is periodically fetched from a
- *  `DataSource`. Both render read-only (the engine owns their values).
+ *  `formula`, `source`, and `rollup` are *derived* types: their cell values
+ *  are not user-entered. `formula` evaluates a Hyperformula expression over
+ *  sibling cells in the same record; `source` is periodically fetched from a
+ *  `DataSource`; `rollup` aggregates a field across the reverse-lookup record
+ *  set of a relation field (cross-table — see CONTEXT.md §聚合). All three
+ *  render read-only (the engine owns their values).
  *
  *  `relation` is a cross-table pointer: its cell value is the bare recordId of
  *  a row in another table (a many-to-one foreign key — see CONTEXT.md §关联字段).
@@ -31,7 +33,8 @@ export type FieldType =
   | "image"
   | "formula"
   | "source"
-  | "relation";
+  | "relation"
+  | "rollup";
 
 /** The union of values a cell may hold. `null` = empty. `select`/`tag` store a
  *  single option string; a future multi-select could extend this to `string[]`.
@@ -62,6 +65,29 @@ export interface FieldConfig {
    *  bare recordId into that table (a foreign key pointer, not a data copy).
    *  Picked once at creation and fixed thereafter — see CONTEXT.md §关联字段. */
   relation?: { foreignTableId: string };
+  /** `rollup` only: a cross-table aggregate derived field. `through` names the
+   *  *detail* table and a `relation` field **in that table** whose foreign key
+   *  points back here; the engine reverse-looks-up every detail record whose
+   *  that-field points at the current master record, then evaluates `formula`
+   *  over that set (selection/projection/aggregation — see CONTEXT.md §聚合).
+   *  The result is a read-only scalar merged into the derived record map.
+   *
+   *  `formula` uses `{字段名}` to reference a field of the detail records as a
+   *  value array, plus arithmetic, predicate filters, and SUM/AVG/MIN/MAX/COUNT
+   *  aggregates, e.g. `SUM({数量}, {方向}="买入") - SUM({数量}, {方向}="卖出")`. */
+  rollup?: { through: RollupThrough; formula: string };
+}
+
+/** Where a rollup reverse-looks-up its detail records: a `relation` field in
+ *  the detail table whose foreign key points at the master table owning the
+ *  rollup field. `tableId` is the detail table; `fieldId` is its relation
+ *  field. Each master record's rollup set = detail records whose
+ *  `cells[fieldId] === masterRecordId`. */
+export interface RollupThrough {
+  /** The detail (child) table holding the relation field. */
+  tableId: string;
+  /** A `relation` field in the detail table pointing at the master table. */
+  fieldId: string;
 }
 
 /** How a `source` field's cells are populated. The `sourceId` names a

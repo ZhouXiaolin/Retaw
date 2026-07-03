@@ -44,6 +44,23 @@ export function FieldConfigPopover({
   const [paramFieldId, setParamFieldId] = useState("");
   const [everyMs, setEveryMs] = useState(5000);
   const [foreignTableId, setForeignTableId] = useState("");
+  const [rollupTableId, setRollupTableId] = useState("");
+  const [rollupFieldId, setRollupFieldId] = useState("");
+  const [rollupFormula, setRollupFormula] = useState("");
+
+  // Detail tables that own a relation field pointing back at THIS table — the
+  // only valid `through` sources for a rollup (its reverse-lookup must land
+  // here). Recomputed each render so newly-linked tables appear live.
+  const rollupDetailTables = Object.values(tables).filter((t) =>
+    t.id !== tableId && t.fields.some((f) => f.type === "relation" && f.relation?.foreignTableId === tableId),
+  );
+  // The relation fields of the currently-picked detail table that point back
+  // here — candidates for `through.fieldId`.
+  const rollupDetailFields = rollupTableId
+    ? (tables[rollupTableId]?.fields ?? []).filter(
+        (f) => f.type === "relation" && f.relation?.foreignTableId === tableId,
+      )
+    : [];
 
   // Seed the draft whenever a different field is opened.
   useEffect(() => {
@@ -60,12 +77,16 @@ export function FieldConfigPopover({
     setParamFieldId(firstFieldParam && firstFieldParam.from === "field" ? firstFieldParam.fieldId : table?.fields.find((f) => f.id !== field.id)?.id ?? "");
     setEveryMs(field.source?.everyMs ?? 5000);
     setForeignTableId(field.relation?.foreignTableId ?? otherTables[0]?.id ?? "");
-  }, [field, dataSources, table, otherTables]);
+    setRollupTableId(field.rollup?.through.tableId ?? rollupDetailTables[0]?.id ?? "");
+    setRollupFieldId(field.rollup?.through.fieldId ?? "");
+    setRollupFormula(field.rollup?.formula ?? "");
+  }, [field, dataSources, table, otherTables, rollupDetailTables]);
 
   const needsOptions = type === "select" || type === "tag";
   const needsFormula = type === "formula";
   const needsSource = type === "source";
   const needsRelation = type === "relation";
+  const needsRollup = type === "rollup";
   const nameChanged = field ? name.trim() !== field.name : false;
   const typeChanged = field ? type !== field.type : false;
   const optsChanged = field
@@ -79,7 +100,12 @@ export function FieldConfigPopover({
       everyMs !== (field.source?.everyMs ?? 5000)
     : false;
   const relationChanged = field ? foreignTableId !== (field.relation?.foreignTableId ?? "") : false;
-  const dirty = nameChanged || typeChanged || optsChanged || formulaChanged || sourceChanged || relationChanged;
+  const rollupChanged = field
+    ? rollupTableId !== (field.rollup?.through.tableId ?? "") ||
+      rollupFieldId !== (field.rollup?.through.fieldId ?? "") ||
+      rollupFormula !== (field.rollup?.formula ?? "")
+    : false;
+  const dirty = nameChanged || typeChanged || optsChanged || formulaChanged || sourceChanged || relationChanged || rollupChanged;
 
   const apply = () => {
     if (!field || !name.trim()) return;
@@ -92,6 +118,10 @@ export function FieldConfigPopover({
       formula: needsFormula ? formula : undefined,
       source: undefined,
       relation: needsRelation && foreignTableId ? { foreignTableId } : undefined,
+      rollup:
+        needsRollup && rollupTableId && rollupFieldId
+          ? { through: { tableId: rollupTableId, fieldId: rollupFieldId }, formula: rollupFormula }
+          : undefined,
     };
     if (needsSource && sourceId && paramFieldId) {
       const binding: FieldSourceBinding = {
@@ -137,6 +167,7 @@ export function FieldConfigPopover({
                     { value: "formula", label: t("data.fieldType.formula") },
                     { value: "source", label: t("data.fieldType.source") },
                     { value: "relation", label: t("data.fieldType.relation") },
+                    { value: "rollup", label: t("data.fieldType.rollup") },
                   ]}
                 />
               </Field>
@@ -182,6 +213,47 @@ export function FieldConfigPopover({
                     options={otherTables.map((t2) => ({ value: t2.id, label: t2.name }))}
                   />
                 </Field>
+              )}
+              {needsRollup && (
+                <>
+                  {rollupDetailTables.length === 0 ? (
+                    <div className="text-[12px] text-[var(--color-muted)]">
+                      {t("data.rollupNoRelation")}
+                    </div>
+                  ) : (
+                    <>
+                      <Field label={t("data.rollupThroughTable")} hint={t("data.rollupThroughTableHint")}>
+                        <Select
+                          value={rollupTableId}
+                          onChange={(v) => {
+                            setRollupTableId(v);
+                            // Reset the field pick to the first eligible relation
+                            // field of the newly-chosen detail table.
+                            const firstRel = (tables[v]?.fields ?? []).find(
+                              (f) => f.type === "relation" && f.relation?.foreignTableId === tableId,
+                            );
+                            setRollupFieldId(firstRel?.id ?? "");
+                          }}
+                          options={rollupDetailTables.map((t2) => ({ value: t2.id, label: t2.name }))}
+                        />
+                      </Field>
+                      <Field label={t("data.rollupThroughField")} hint={t("data.rollupThroughFieldHint")}>
+                        <Select
+                          value={rollupFieldId}
+                          onChange={setRollupFieldId}
+                          options={rollupDetailFields.map((f) => ({ value: f.id, label: f.name }))}
+                        />
+                      </Field>
+                      <Field label={t("data.rollupFormula")} hint={t("data.rollupFormulaHint")}>
+                        <TextInput
+                          value={rollupFormula}
+                          onChange={setRollupFormula}
+                          placeholder='SUM({数量}, {方向}="买入") - SUM({数量}, {方向}="卖出")'
+                        />
+                      </Field>
+                    </>
+                  )}
+                </>
               )}
             </div>
             <div className="mt-4 flex items-center justify-between">

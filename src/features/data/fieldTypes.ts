@@ -14,6 +14,7 @@ import {
   Image as ImageIcon,
   Calendar,
   Sigma,
+  SquareSigma,
   Radio,
   Link2,
   type LucideIcon,
@@ -46,6 +47,7 @@ export const FIELD_TYPE_META: Record<FieldType, FieldTypeMeta> = {
   formula: { labelKey: "data.fieldType.formula", icon: Sigma },
   source: { labelKey: "data.fieldType.source", icon: Radio },
   relation: { labelKey: "data.fieldType.relation", icon: Link2 },
+  rollup: { labelKey: "data.fieldType.rollup", icon: SquareSigma },
 };
 
 export const FIELD_TYPE_ORDER: FieldType[] = [
@@ -60,6 +62,7 @@ export const FIELD_TYPE_ORDER: FieldType[] = [
   "formula",
   "source",
   "relation",
+  "rollup",
 ];
 
 /** Deterministic accent for a free-form string (a tag value, a user id, …).
