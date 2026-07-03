@@ -625,12 +625,13 @@ export const useDataStore = create<DataState>()(
         ),
     }),
     {
-      // Bumped v4 → v5 when the seeded 股票持仓 table gained a `rollup` field
-      // ("关联任务数", reverse-looking-up 任务管理) to demo issue #10. The
-      // schema is backward-compatible (FieldConfig.rollup is optional), but a
-      // persisted v4 blob would shadow the new seed field, so we drop it and
-      // let seed rebuild.
-      name: "retaw-data-store-v5",
+      // Bumped v5 → v6 for issue #11: 股票持仓's 成本/持仓 became rollup fields
+      // reverse-looking-up a new 交易流水 detail table (the full cross-table
+      // demo), and the临时 关联任务数 rollup / 关联持仓 relation were removed. The
+      // schema is backward-compatible, but a persisted v5 blob would shadow the
+      // restructured seed (dead number constants where rollups now live, missing
+      // 交易流水), so we drop it and let seed rebuild.
+      name: "retaw-data-store-v6",
       // `window.localStorage` is the production target, but some embed/test
       // environments expose a `localStorage` whose methods are missing. Fall
       // back to an in-memory shim so the store never throws on persist.
@@ -929,6 +930,7 @@ export function resetDataStore(): void {
   safeLocalStorage().removeItem("retaw-data-store-v2");
   safeLocalStorage().removeItem("retaw-data-store-v3");
   safeLocalStorage().removeItem("retaw-data-store-v4");
+  safeLocalStorage().removeItem("retaw-data-store-v5");
 }
 
 /** Resolve a rule action's value expression against a record. Phase 1 supports:
