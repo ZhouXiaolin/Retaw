@@ -4,6 +4,7 @@ import {
   filterRecords,
   groupRecords,
   resetDataStore,
+  resolveRelationDisplay,
   sortRecords,
   useDataStore,
 } from "../features/data/store";
@@ -87,6 +88,87 @@ describe("primary field", () => {
     expect(getTable().primaryFieldId).toBe("title"); // unchanged
     useDataStore.getState().deleteField(SEED_TABLE, "f_tmp");
     expect(getTable().fields.some((f) => f.id === "f_tmp")).toBe(false);
+  });
+});
+
+describe("relation field", () => {
+  /** The seeded "股票持仓" table id (the relation target — its primary field is
+   *  "名称", a text field). */
+  const STOCKS = "tbl-stocks";
+
+  it("addField stores the relation config (foreignTableId) on the field", () => {
+    useDataStore.getState().addField(SEED_TABLE, {
+      id: "f_link",
+      name: "持仓",
+      type: "relation",
+      relation: { foreignTableId: STOCKS },
+    });
+    const f = field(getTable(), "f_link");
+    expect(f.type).toBe("relation");
+    expect(f.relation).toEqual({ foreignTableId: STOCKS });
+  });
+
+  it("a relation cell stores the bare recordId pointer, not a display value", () => {
+    useDataStore.getState().addField(SEED_TABLE, {
+      id: "f_link",
+      name: "持仓",
+      type: "relation",
+      relation: { foreignTableId: STOCKS },
+    });
+    const rec = getTable().records[0];
+    // Pick the first stock record's id as the pointer.
+    const stockRec = getTable(STOCKS).records[0];
+    useDataStore.getState().updateCell(SEED_TABLE, rec.id, "f_link", stockRec.id);
+    // The stored value is the recordId verbatim — no display-text copy.
+    expect(getTable().records[0].cells.f_link).toBe(stockRec.id);
+  });
+
+  it("resolveRelationDisplay returns the foreign record's primary field value", () => {
+    const tables = useDataStore.getState().tables;
+    const stockRec = getTable(STOCKS).records[0];
+    // The stocks table's primary field is 名称 (the holding's name).
+    const expected = stockRec.cells[getTable(STOCKS).primaryFieldId];
+    expect(resolveRelationDisplay(tables, STOCKS, stockRec.id)).toBe(expected);
+  });
+
+  it("resolveRelationDisplay returns null for a dangling reference (deleted target)", () => {
+    const tables = useDataStore.getState().tables;
+    // A recordId that no row in the stocks table has.
+    expect(resolveRelationDisplay(tables, STOCKS, "seed-stock-deleted")).toBeNull();
+  });
+
+  it("resolveRelationDisplay returns null when the foreign table is missing", () => {
+    const tables = useDataStore.getState().tables;
+    expect(resolveRelationDisplay(tables, "tbl-does-not-exist", "any")).toBeNull();
+  });
+
+  it("resolveRelationDisplay returns null for an empty cell", () => {
+    const tables = useDataStore.getState().tables;
+    expect(resolveRelationDisplay(tables, STOCKS, null)).toBeNull();
+    expect(resolveRelationDisplay(tables, STOCKS, "")).toBeNull();
+  });
+
+  it("deleting the target record turns a live reference into a dangling one", () => {
+    const rec = getTable().records[0];
+    const stockRec = getTable(STOCKS).records[0];
+    useDataStore.getState().addField(SEED_TABLE, {
+      id: "f_link",
+      name: "持仓",
+      type: "relation",
+      relation: { foreignTableId: STOCKS },
+    });
+    useDataStore.getState().updateCell(SEED_TABLE, rec.id, "f_link", stockRec.id);
+
+    // Live before deletion.
+    let tables = useDataStore.getState().tables;
+    expect(resolveRelationDisplay(tables, STOCKS, tables[SEED_TABLE].records[0].cells.f_link)).not.toBeNull();
+
+    // Delete the target → the pointer is now dangling (renders `—`, no crash).
+    useDataStore.getState().deleteRecord(STOCKS, stockRec.id);
+    tables = useDataStore.getState().tables;
+    expect(resolveRelationDisplay(tables, STOCKS, tables[SEED_TABLE].records[0].cells.f_link)).toBeNull();
+    // The pointer string itself is unchanged (relation cells don't cascade-delete).
+    expect(tables[SEED_TABLE].records[0].cells.f_link).toBe(stockRec.id);
   });
 });
 

@@ -15,7 +15,11 @@
  *  `formula` and `source` are *derived* types: their cell values are not
  *  user-entered. `formula` evaluates a Hyperformula expression over sibling
  *  cells in the same record; `source` is periodically fetched from a
- *  `DataSource`. Both render read-only (the engine owns their values). */
+ *  `DataSource`. Both render read-only (the engine owns their values).
+ *
+ *  `relation` is a cross-table pointer: its cell value is the bare recordId of
+ *  a row in another table (a many-to-one foreign key — see CONTEXT.md §关联字段).
+ *  It is editable via a record picker, not free text. */
 export type FieldType =
   | "text"
   | "number"
@@ -26,10 +30,13 @@ export type FieldType =
   | "richtext"
   | "image"
   | "formula"
-  | "source";
+  | "source"
+  | "relation";
 
 /** The union of values a cell may hold. `null` = empty. `select`/`tag` store a
- *  single option string; a future multi-select could extend this to `string[]`. */
+ *  single option string; a future multi-select could extend this to `string[]`.
+ *  A `relation` cell stores the bare recordId of the referenced record — a
+ *  string, so the union already covers it (no separate variant needed). */
 export type CellValue = string | number | boolean | string[] | null;
 
 /** A column definition. `options` is the option list for `select`/`tag`.
@@ -51,6 +58,10 @@ export interface FieldConfig {
   formula?: string;
   /** `source` only: the binding describing how this field's cells are fetched. */
   source?: FieldSourceBinding;
+  /** `relation` only: which table this field points at. The cell value is a
+   *  bare recordId into that table (a foreign key pointer, not a data copy).
+   *  Picked once at creation and fixed thereafter — see CONTEXT.md §关联字段. */
+  relation?: { foreignTableId: string };
 }
 
 /** How a `source` field's cells are populated. The `sourceId` names a

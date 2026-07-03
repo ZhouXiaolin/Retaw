@@ -71,6 +71,11 @@ const seedFields: FieldConfig[] = [
   { id: "delayed", name: "是否延期", type: "checkbox", width: 90 },
   { id: "actualEnd", name: "实际结束", type: "date", width: 130 },
   { id: "completed", name: "已完成", type: "checkbox", width: 90 },
+  // A relation field pointing at the 股票持仓 table — demonstrates a
+  // cross-table many-to-one pointer. The cell stores a bare recordId (e.g.
+  // seed-stock-0); the renderer reverse-looks-up that row's primary field
+  // (名称) to show "半导体设备ETF国泰" instead of the opaque id. See #9.
+  { id: "linkedHolding", name: "关联持仓", type: "relation", width: 160, relation: { foreignTableId: "tbl-stocks" } },
 ];
 
 /** The "任务管理" table's primary field id — its first text field ("标题").
@@ -81,6 +86,7 @@ const TASK_PRIMARY_FIELD_ID = seedFields[0].id;
 
 function seedRecords(): DataRecord[] {
   return SEED_TASKS.map((t) => {
+    const id = `seed-${t.id}`;
     const cells: DataRecord["cells"] = {
       title: t.title,
       summary: t.summary,
@@ -92,10 +98,20 @@ function seedRecords(): DataRecord[] {
       delayed: t.delayed,
       actualEnd: t.actualEnd ?? null,
       completed: t.completed,
+      // Bare recordId pointer into 股票持仓 (or null). See TASK_HOLDING_LINK.
+      linkedHolding: TASK_HOLDING_LINK[id] ?? null,
     };
-    return { id: `seed-${t.id}`, cells };
+    return { id, cells };
   });
 }
+
+/** Two seeded cross-table links so the relation field has a live demo out of
+ *  the box: the first task → 半导体设备ETF国泰, the third → 通信ETF国泰. The cell
+ *  stores the bare recordId; the renderer shows the holding's 名称. */
+const TASK_HOLDING_LINK: Record<string, string> = {
+  "seed-1": "seed-stock-0",
+  "seed-3": "seed-stock-1",
+};
 
 /** Field ids excluding the primary field — used to seed view `fieldOrder`,
  *  since the primary field renders as a standalone first column. */

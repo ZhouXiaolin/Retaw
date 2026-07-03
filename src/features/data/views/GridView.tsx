@@ -308,6 +308,7 @@ export function GridView({ table }: { table: Table }) {
                           primaryField={primaryField}
                           widthOf={widthOf}
                           editMode={Boolean(view.editMode)}
+                          tableId={table.id}
                           onCell={(fieldId, value) => updateCell(table.id, rec.id, fieldId, value)}
                           onContext={(e) => {
                             e.preventDefault();
@@ -353,6 +354,7 @@ export function GridView({ table }: { table: Table }) {
         {addingField && (
           <div className="absolute right-4 top-14 z-50 w-72 rounded-[var(--radius-lg)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4 shadow-[var(--shadow-elevated)]">
             <NewFieldForm
+              tableId={table.id}
               onCancel={() => setAddingField(false)}
               onCreate={(f) => {
                 addField(table.id, f);
@@ -494,18 +496,26 @@ function GroupPopover({
 // --- new-field form ---------------------------------------------------------
 
 function NewFieldForm({
+  tableId,
   onCancel,
   onCreate,
 }: {
+  tableId: string;
   onCancel: () => void;
-  onCreate: (f: { id: string; name: string; type: import("../types").FieldType; options?: string[]; formula?: string }) => void;
+  onCreate: (f: { id: string; name: string; type: import("../types").FieldType; options?: string[]; formula?: string; relation?: { foreignTableId: string } }) => void;
 }) {
   const { t } = useTranslation();
+  const tables = useDataStore((s) => s.tables);
+  const otherTables = Object.values(tables).filter((t2) => t2.id !== tableId);
   const [name, setName] = useState("");
   const [type, setType] = useState<import("../types").FieldType>("text");
   const [options, setOptions] = useState("");
   const [formula, setFormula] = useState("");
+  const [foreignTableId, setForeignTableId] = useState(otherTables[0]?.id ?? "");
   const needsOptions = type === "select" || type === "tag";
+  const needsRelation = type === "relation";
+  // A relation field can only be created if at least one other table exists.
+  const relationBlocked = needsRelation && otherTables.length === 0;
   return (
     <div className="flex flex-col gap-3">
       <Field label={t("data.colPopoverNameLabel")}>
@@ -526,6 +536,7 @@ function NewFieldForm({
             { value: "image", label: t("data.fieldType.image") },
             { value: "formula", label: t("data.fieldType.formula") },
             { value: "source", label: t("data.fieldType.source") },
+            { value: "relation", label: t("data.fieldType.relation") },
           ]}
         />
       </Field>
@@ -539,12 +550,25 @@ function NewFieldForm({
           <TextInput value={formula} onChange={setFormula} placeholder="({现价} - {买入价}) * {持仓}" />
         </Field>
       )}
+      {needsRelation && (
+        <Field label={t("data.relationTargetTable")} hint={t("data.relationTargetTableHint")}>
+          {relationBlocked ? (
+            <div className="text-[12px] text-[var(--color-muted)]">{t("data.relationPickerEmpty")}</div>
+          ) : (
+            <Select
+              value={foreignTableId}
+              onChange={setForeignTableId}
+              options={otherTables.map((t2) => ({ value: t2.id, label: t2.name }))}
+            />
+          )}
+        </Field>
+      )}
       <div className="flex justify-end gap-2 pt-1">
         <SecondaryButton onClick={onCancel}>{t("data.colPopoverCancel")}</SecondaryButton>
         <SecondaryButton
-          active={name.trim().length > 0}
+          active={name.trim().length > 0 && !relationBlocked}
           onClick={() => {
-            if (!name.trim()) return;
+            if (!name.trim() || relationBlocked) return;
             onCreate({
               id: `f_${name.trim().toLowerCase().replace(/\s+/g, "_")}_${Math.random().toString(36).slice(2, 5)}`,
               name: name.trim(),
@@ -553,6 +577,7 @@ function NewFieldForm({
                 ? options.split(/[,\n]/).map((s) => s.trim()).filter(Boolean)
                 : undefined,
               formula: type === "formula" ? formula : undefined,
+              relation: needsRelation && foreignTableId ? { foreignTableId } : undefined,
             });
           }}
         >
@@ -668,6 +693,7 @@ function Row({
   primaryField,
   widthOf,
   editMode,
+  tableId,
   onCell,
   onContext,
 }: {
@@ -679,6 +705,9 @@ function Row({
   primaryField: FieldConfig | null;
   widthOf: (f: FieldConfig) => number;
   editMode: boolean;
+  /** Owning table id — forwarded to CellRenderer so `relation` cells can reach
+   *  the store for their cross-table reverse lookup. */
+  tableId: string;
   onCell: (fieldId: string, value: CellValue) => void;
   /** Right-click anywhere on the row opens the row-action context menu. */
   onContext: (e: React.MouseEvent) => void;
@@ -714,6 +743,7 @@ function Row({
             editMode={editMode}
             onSave={(value) => onCell(primaryField.id, value)}
             recordId={record.id}
+            tableId={tableId}
           />
         </div>
       )}
@@ -729,6 +759,7 @@ function Row({
             editMode={editMode}
             onSave={(value) => onCell(field.id, value)}
             recordId={record.id}
+            tableId={tableId}
           />
         </div>
       ))}

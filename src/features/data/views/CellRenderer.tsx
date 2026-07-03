@@ -18,14 +18,20 @@
 //                a red `#ERR` token. The value comes from the derived overlay.
 //   • source   — read-only fetched value (source engine). A small status dot
 //                shows loading/error; the last known value persists.
+//   • relation — a cross-table pointer. The cell stores a bare recordId; the
+//                renderer reverse-looks-up the foreign record and shows its
+//                primary field value. Clicking opens a record picker that
+//                writes the chosen recordId. Dangling refs (target record or
+//                table gone) render a `—` placeholder, never crash.
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Loader2, AlertCircle } from "lucide-react";
+import { Check, Loader2, AlertCircle, Link2 } from "lucide-react";
 import type { CellValue, FieldConfig } from "../types";
 import { EditableCell } from "../table/EditableCell";
 import { toneDot } from "../table/tokens";
 import { getTone } from "../fieldTypes";
-import { useSourceStatus } from "../store";
+import { resolveRelationDisplay, useSourceStatus, useDataStore } from "../store";
+import { RecordPicker } from "../editor/RecordPicker";
 
 export function CellRenderer({
   field,
@@ -33,6 +39,7 @@ export function CellRenderer({
   editMode,
   onSave,
   recordId,
+  tableId,
 }: {
   field: FieldConfig;
   value: CellValue | undefined;
@@ -40,6 +47,9 @@ export function CellRenderer({
   onSave: (value: CellValue) => void;
   /** Needed for `source` fields to look up fetch status. */
   recordId?: string;
+  /** The table this cell belongs to. Needed by `relation` cells to read the
+   *  foreign table out of the store. */
+  tableId?: string;
 }) {
   const { t } = useTranslation();
 
@@ -92,6 +102,22 @@ export function CellRenderer({
   // Source: read-only fetched value with a status dot.
   if (field.type === "source") {
     return <SourceCell field={field} value={value} recordId={recordId} />;
+  }
+
+  // Relation: cross-table pointer. The cell holds a bare recordId; we render
+  // the foreign record's primary field value (reverse lookup) and open a
+  // picker on click to set it. Dangling references (deleted record / table)
+  // resolve to null and render a muted `—`, never crash. Needs `tableId` to
+  // reach the store; without it we degrade to the read-only display.
+  if (field.type === "relation") {
+    return (
+      <RelationCell
+        field={field}
+        value={value}
+        tableId={tableId}
+        onSave={onSave}
+      />
+    );
   }
 
   if (field.type === "checkbox") {
@@ -183,7 +209,91 @@ export function CellRenderer({
   );
 }
 
+// --- relation (cross-table pointer cell) ------------------------------------
+
+function RelationCell({
+  field,
+  value,
+  tableId,
+  onSave,
+}: {
+  field: FieldConfig;
+  value: CellValue | undefined;
+  tableId?: string;
+  onSave: (value: CellValue) => void;
+}) {
+  const { t } = useTranslation();
+  const tables = useDataStore((s) => s.tables);
+  const [picking, setPicking] = useState(false);
+
+  const foreignTableId = field.relation?.foreignTableId;
+  // No config yet (e.g. a freshly-created relation field with no target) →
+  // prompt the user to configure it rather than rendering a broken cell.
+  if (!foreignTableId) {
+    return (
+      <button
+        type="button"
+        className="block w-full truncate rounded-[var(--radius-sm)] px-2 py-1 text-left text-[12px] text-[var(--color-muted-soft)] hover:bg-[var(--color-surface-card)]"
+        title={t("data.relationTargetTableHint")}
+      >
+        —
+      </button>
+    );
+  }
+
+  // tableId is only absent in read-only callers (e.g. gallery); there we still
+  // want to *show* the value, just without the click-to-pick affordance. When
+  // we do have it, the cell is a button that opens the picker.
+  const display = resolveRelationDisplay(tables, foreignTableId, value ?? null);
+  const isEmpty = display === null || display === undefined || display === "";
+  const foreignTable = tables[foreignTableId];
+
+  const inner = (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <Link2 size={12} className="shrink-0 text-[var(--color-muted-soft)]" />
+      <span className={`min-w-0 truncate text-[13px] ${isEmpty ? "text-[var(--color-muted-soft)]" : "text-[var(--color-ink)]"}`}>
+        {isEmpty
+          ? "—"
+          : typeof display === "string" || typeof display === "number"
+            ? String(display)
+            : ""}
+      </span>
+    </span>
+  );
+
+  // Read-only callers (no tableId / no onSave wiring) can't open the picker.
+  if (!tableId) {
+    return (
+      <span className="block w-full px-2 py-1" title={foreignTable?.name}>
+        {inner}
+      </span>
+    );
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setPicking(true)}
+        className="block w-full rounded-[var(--radius-sm)] px-2 py-1 text-left hover:bg-[var(--color-surface-card)]"
+        title={foreignTable?.name}
+      >
+        {inner}
+      </button>
+      {picking && (
+        <RecordPicker
+          foreignTableId={foreignTableId}
+          value={typeof value === "string" ? value : null}
+          onPick={(recordId) => onSave(recordId)}
+          onClose={() => setPicking(false)}
+        />
+      )}
+    </>
+  );
+}
+
 // --- source (live-fetched cell) ---------------------------------------------
+
 
 function SourceCell({
   field,
