@@ -23,8 +23,9 @@ import { AnimatePresence, motion } from "framer-motion";
 import { GitBranch, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import { api, type BranchNodeDto, type BranchTree } from "../../lib/api";
-import { useApp } from "../../store/app";
+import { useAppStore } from "../../store/app";
 
 interface TreeNode {
   node: BranchNodeDto;
@@ -211,12 +212,27 @@ function computeLanes(
 
 export function BranchTreePanel() {
   const { t } = useTranslation();
-  const { state, dispatch } = useApp();
+  const {
+    branchesOpen: open,
+    projectId: pid,
+    conversationId: cid,
+    conversationTouchedAt,
+    setBranchesOpen,
+    cancelBranchPreview,
+    touchConversation,
+  } = useAppStore(
+    useShallow((s) => ({
+      branchesOpen: s.branchesOpen,
+      projectId: s.projectId,
+      conversationId: s.conversationId,
+      conversationTouchedAt: s.conversationTouchedAt,
+      setBranchesOpen: s.setBranchesOpen,
+      cancelBranchPreview: s.cancelBranchPreview,
+      touchConversation: s.touchConversation,
+    })),
+  );
   const [tree, setTree] = useState<BranchTree | null>(null);
   const [loading, setLoading] = useState(false);
-  const open = state.branchesOpen;
-  const pid = state.projectId;
-  const cid = state.conversationId;
 
   useEffect(() => { // react-doctor-disable-line no-cascading-set-state
     if (!open || !pid || !cid) return;
@@ -229,7 +245,7 @@ export function BranchTreePanel() {
       // synchronously in the effect body — not a cascading-setState pattern.
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [open, pid, cid, state.conversationTouchedAt]);
+  }, [open, pid, cid, conversationTouchedAt]);
 
   const nodes = tree?.nodes ?? [];
   // Deps are intentionally the derived values consumed (nodes, activeLeafId),
@@ -240,11 +256,11 @@ export function BranchTreePanel() {
   const pathSet = useMemo(() => activePath(nodes, tree?.activeLeafId), [nodes, tree?.activeLeafId]);
   const { forest, maxLane } = useMemo(() => computeLanes(rawForest, pathSet), [rawForest, pathSet]);
   const labels = tree?.branchLabels ?? {};
-  const close = () => dispatch({ type: "set_branches_open", open: false });
+  const close = () => setBranchesOpen(false);
   const pick = (eid: string) => {
     if (!pid || !cid || eid === tree?.activeLeafId) return;
     api.setLeaf(pid, cid, { leafId: eid })
-      .then(() => { dispatch({ type: "cancel_branch_preview" }); dispatch({ type: "touch_conversation" }); })
+      .then(() => { cancelBranchPreview(); touchConversation(); })
       .catch((e) => console.warn("switch branch failed", e));
   };
 

@@ -1,0 +1,241 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  computeGridView,
+  filterRecords,
+  groupRecords,
+  resetDataStore,
+  sortRecords,
+  useDataStore,
+} from "../features/data/store";
+import type { DataRecord, FieldConfig, Table } from "../features/data/types";
+
+beforeEach(() => {
+  resetDataStore();
+});
+
+/** The seeded "任务管理" table id. */
+const SEED_TABLE = "tbl-tasks";
+
+function getTable(id = SEED_TABLE): Table {
+  const t = useDataStore.getState().tables[id];
+  if (!t) throw new Error(`table ${id} missing`);
+  return t;
+}
+
+function field(table: Table, id: string): FieldConfig {
+  const f = table.fields.find((x) => x.id === id);
+  if (!f) throw new Error(`field ${id} missing`);
+  return f;
+}
+
+describe("createTable", () => {
+  it("creates a 5-field × 4-empty-row table and navigates to its editor", () => {
+    const id = useDataStore.getState().createTable("临时表");
+    const t = useDataStore.getState().tables[id];
+    expect(t).toBeDefined();
+    expect(t.fields).toHaveLength(5);
+    expect(t.records).toHaveLength(4);
+    // 4 empty records: no cells populated.
+    expect(t.records.every((r) => Object.keys(r.cells).length === 0)).toBe(true);
+    // One default grid view, marked active.
+    expect(t.views).toHaveLength(1);
+    expect(t.views[0].type).toBe("grid");
+    expect(t.activeViewId).toBe(t.views[0].id);
+    expect(useDataStore.getState().activeTableId).toBe(id);
+    expect(useDataStore.getState().dataScreen).toBe("editor");
+    // New table jumps to the front of the list.
+    expect(useDataStore.getState().tableOrder[0]).toBe(id);
+  });
+});
+
+describe("field CRUD", () => {
+  it("addField appends and registers the field in every view's order", () => {
+    useDataStore.getState().addField(SEED_TABLE, {
+      id: "f_budget",
+      name: "预算",
+      type: "number",
+    });
+    const t = getTable();
+    expect(t.fields.some((f) => f.id === "f_budget")).toBe(true);
+    for (const v of t.views) {
+      expect(v.fieldOrder).toContain("f_budget");
+    }
+  });
+
+  it("reorderFields moves the field in every view's order", () => {
+    // title(0) summary(1) owner(2) status(3) priority(4) ...
+    useDataStore.getState().reorderFields(SEED_TABLE, 0, 2);
+    const t = getTable();
+    const order = t.views[0].fieldOrder;
+    expect(order[2]).toBe("title");
+    expect(order[0]).toBe("summary");
+  });
+
+  it("deleteField removes the field, its cells, and cleans view refs", () => {
+    useDataStore.getState().deleteField(SEED_TABLE, "status");
+    const t = getTable();
+    expect(t.fields.some((f) => f.id === "status")).toBe(false);
+    expect(t.records.every((r) => r.cells.status === undefined)).toBe(true);
+    for (const v of t.views) {
+      expect(v.fieldOrder).not.toContain("status");
+      // The kanban view grouped by status → should be cleared.
+      if (v.type === "kanban") expect(v.groupField).toBeNull();
+    }
+  });
+
+  it("updateFieldWidth clamps to a minimum of 80", () => {
+    useDataStore.getState().updateFieldWidth(SEED_TABLE, "title", 40);
+    expect(field(getTable(), "title").width).toBe(80);
+  });
+});
+
+describe("record CRUD", () => {
+  it("addRecord appends an empty record", () => {
+    const before = getTable().records.length;
+    useDataStore.getState().addRecord(SEED_TABLE);
+    const t = getTable();
+    expect(t.records).toHaveLength(before + 1);
+    expect(Object.keys(t.records[before].cells)).toHaveLength(0);
+  });
+
+  it("updateCell writes a value and normalizes empty strings to null", () => {
+    const rec = getTable().records[0];
+    useDataStore.getState().updateCell(SEED_TABLE, rec.id, "title", "新标题");
+    expect(getTable().records[0].cells.title).toBe("新标题");
+    useDataStore.getState().updateCell(SEED_TABLE, rec.id, "title", "");
+    expect(getTable().records[0].cells.title).toBeNull();
+  });
+
+  it("reorderRecords moves a record within the table", () => {
+    const ids = getTable().records.map((r) => r.id);
+    useDataStore.getState().reorderRecords(SEED_TABLE, 0, 2);
+    const after = getTable().records.map((r) => r.id);
+    expect(after[2]).toBe(ids[0]);
+    expect(after[0]).toBe(ids[1]);
+  });
+
+  it("deleteRecord removes the record", () => {
+    const before = getTable().records.length;
+    const target = getTable().records[0].id;
+    useDataStore.getState().deleteRecord(SEED_TABLE, target);
+    expect(getTable().records).toHaveLength(before - 1);
+    expect(getTable().records.some((r) => r.id === target)).toBe(false);
+  });
+
+  it("insertRecord places an empty row at the given index", () => {
+    const ids = getTable().records.map((r) => r.id);
+    useDataStore.getState().insertRecord(SEED_TABLE, 1);
+    const after = getTable().records;
+    expect(after).toHaveLength(ids.length + 1);
+    // The new row sits at index 1; the original first row stays at 0, the
+    // original second row shifts down to index 2.
+    expect(after[0].id).toBe(ids[0]);
+    expect(Object.keys(after[1].cells)).toHaveLength(0);
+    expect(after[2].id).toBe(ids[1]);
+  });
+
+  it("insertRecord clamps out-of-range indexes to append", () => {
+    const before = getTable().records.length;
+    useDataStore.getState().insertRecord(SEED_TABLE, 9999);
+    expect(getTable().records).toHaveLength(before + 1);
+  });
+
+  it("duplicateRecord inserts an independent copy right after the source", () => {
+    const target = getTable().records[0];
+    useDataStore.getState().updateCell(SEED_TABLE, target.id, "title", "唯一");
+    useDataStore.getState().duplicateRecord(SEED_TABLE, target.id);
+    const after = getTable().records;
+    expect(after[1].cells.title).toBe("唯一"); // copied
+    expect(after[1].id).not.toBe(target.id); // but distinct id
+    // Mutating the copy must not touch the original.
+    useDataStore.getState().updateCell(SEED_TABLE, after[1].id, "title", "副本");
+    expect(getTable().records[0].cells.title).toBe("唯一");
+  });
+});
+
+describe("named-view CRUD", () => {
+  it("createView adds a view, makes it active, and anchors sensible defaults", () => {
+    const id = useDataStore.getState().createView(SEED_TABLE, "kanban", "我的看板");
+    const t = getTable();
+    expect(t.activeViewId).toBe(id);
+    const v = t.views.find((x) => x.id === id);
+    expect(v?.type).toBe("kanban");
+    expect(v?.name).toBe("我的看板");
+    // kanban auto-picks a select/tag field to group by.
+    const gf = t.fields.find((f) => f.id === v?.groupField);
+    expect(["select", "tag"]).toContain(gf?.type);
+  });
+
+  it("deleteView never removes the last view", () => {
+    // The seed ships with 3 views — delete all but one first.
+    const t0 = getTable();
+    for (const v of t0.views.slice(0, -1)) {
+      useDataStore.getState().deleteView(SEED_TABLE, v.id);
+    }
+    expect(getTable().views).toHaveLength(1);
+    const only = getTable().views[0].id;
+    useDataStore.getState().deleteView(SEED_TABLE, only);
+    // Still exactly one view — the last view is never deleted.
+    expect(getTable().views).toHaveLength(1);
+    expect(getTable().views[0].id).toBe(only);
+  });
+
+  it("setActiveView switches the active view", () => {
+    const kanban = getTable().views.find((v) => v.type === "kanban")!.id;
+    useDataStore.getState().setActiveView(SEED_TABLE, kanban);
+    expect(getTable().activeViewId).toBe(kanban);
+  });
+});
+
+describe("pure helpers", () => {
+  const fields: FieldConfig[] = [
+    { id: "name", name: "Name", type: "text", width: 120 },
+    { id: "stage", name: "Stage", type: "select", width: 100, options: ["A", "B"] },
+    { id: "due", name: "Due", type: "date", width: 120 },
+  ];
+  const records: DataRecord[] = [
+    { id: "r1", cells: { name: "Zed", stage: "A", due: "2024-03-01" } },
+    { id: "r2", cells: { name: "Alpha", stage: "B", due: "2024-01-01" } },
+    { id: "r3", cells: { name: "Mid", stage: "A", due: null } },
+  ];
+
+  it("sortRecords asc/desc by a date field, missing last", () => {
+    const asc = sortRecords(records, fields, { field: "due", direction: "asc" });
+    expect(asc.map((r) => r.id)).toEqual(["r2", "r1", "r3"]); // r3 has no date → last
+    const desc = sortRecords(records, fields, { field: "due", direction: "desc" });
+    expect(desc.map((r) => r.id)).toEqual(["r1", "r2", "r3"]);
+  });
+
+  it("filterRecords by single-field equality", () => {
+    const out = filterRecords(records, { field: "stage", value: "A" });
+    expect(out.map((r) => r.id).sort()).toEqual(["r1", "r3"]);
+  });
+
+  it("groupRecords buckets by select options + an empty bucket", () => {
+    const groups = groupRecords(records, fields[1]);
+    const byId = new Map(groups.map((g) => [g.id, g.records.map((r) => r.id)]));
+    expect(byId.get("A")?.sort()).toEqual(["r1", "r3"]);
+    expect(byId.get("B")).toEqual(["r2"]);
+  });
+});
+
+describe("computeGridView", () => {
+  it("applies filter → sort → group in order on the seeded table", () => {
+    const t = getTable();
+    const view = t.views.find((v) => v.type === "grid")!;
+    // Group by priority, sort by title asc.
+    const result = computeGridView(t, {
+      ...view,
+      groupField: "priority",
+      sort: { field: "title", direction: "asc" },
+    });
+    // Three priority buckets from the seed, in field-option order.
+    expect(result.map((g) => g.name)).toEqual(["重要紧急", "紧急", "重要"]);
+    // Each group's records are sorted by title asc.
+    for (const g of result) {
+      const titles = g.records.map((r) => r.cells.title as string);
+      const sorted = [...titles].sort((a, b) => a.localeCompare(b));
+      expect(titles).toEqual(sorted);
+    }
+  });
+});

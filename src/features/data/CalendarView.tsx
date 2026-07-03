@@ -14,7 +14,16 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import type { ScheduleItem } from "./mockData";
+
+/** A schedule entry projected onto the month grid. `due` is a `YYYY-MM-DD`
+ *  date — the slot a future cron / scheduled-task backend would populate.
+ *  Today this is projected from task start/expected-end dates by DataView. */
+export interface ScheduleItem {
+  id: string;
+  due: string;
+  title: string;
+  source: string;
+}
 
 const WEEK_START_DOW = 1; // Monday
 const WEEKDAY_LABEL_KEYS = [

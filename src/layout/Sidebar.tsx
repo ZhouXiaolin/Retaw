@@ -13,63 +13,49 @@ import {
   Table2,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import { api, type Project, type Conversation } from "../lib/api";
-import { useApp } from "../store/app";
+import { useAppStore } from "../store/app";
 
 export function Sidebar() {
   const { t } = useTranslation();
-  const { state, dispatch } = useApp();
+  const {
+    projectTouchedAt,
+    conversationTouchedAt,
+    projectId,
+    conversationId,
+    activeView,
+    setActiveCwd,
+    newTask,
+    openDataView,
+    openSettings,
+    selectConversation,
+  } = useAppStore(
+    useShallow((s) => ({
+      projectTouchedAt: s.projectTouchedAt,
+      conversationTouchedAt: s.conversationTouchedAt,
+      projectId: s.projectId,
+      conversationId: s.conversationId,
+      activeView: s.activeView,
+      setActiveCwd: s.setActiveCwd,
+      newTask: s.newTask,
+      openDataView: s.openDataView,
+      openSettings: s.openSettings,
+      selectConversation: s.selectConversation,
+    })),
+  );
   const [projects, setProjects] = useState<Project[]>([]);
   const [convs, setConvs] = useState<Record<string, Conversation[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
 
-  // Stable refs so the non-memoized refresh callbacks read the latest state
-  // without being recreated (and re-triggering their effects) on every render.
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  // Keep the latest convs snapshot in a ref so refreshProjects (recreated only
+  // when refreshConversations changes) can read it without listing it as a
+  // dependency — same escape hatch as before, but scoped to local state only
+  // (store reads now go through useAppStore.getState()).
   const convsRef = useRef(convs);
   convsRef.current = convs;
 
-  const refreshProjects = async () => {
-    try {
-      const list = await api.listProjects();
-      setProjects(list);
-      // If the active cwd maps to a project, make sure it's expanded and its
-      // conversations are loaded so the sidebar reflects the current chat on
-      // reopen (rebuilt from projects.json + the project's session files).
-      const activeCwd = stateRef.current.activeCwd;
-      const match = list.find((p) => p.cwd === activeCwd);
-      if (match) {
-        setExpanded((s) => ({ ...s, [match.id]: true }));
-        if (!convsRef.current[match.id]) {
-          void refreshConversations(match.id);
-        }
-      }
-    } catch (e) {
-      console.warn("list projects failed", e);
-    }
-  };
-
-  // refreshProjects reads latest state via stateRef/convsRef (the stable-refs
-  // escape hatch above), so it's intentionally not a dependency.
-  useEffect(() => {
-    void refreshProjects();
-    // react-doctor-disable-next-line exhaustive-deps
-  }, []);
-
-  // When the project index may have changed (a new project was created by
-  // picking a directory or sending in a fresh cwd), re-fetch projects.json.
-  const projectTouched = state.projectTouchedAt;
-  useEffect(() => {
-    if (projectTouched > 0) {
-      void refreshProjects();
-    }
-    // react-doctor-disable-next-line exhaustive-deps
-  }, [projectTouched]);
-
-  // Refresh the conversation list for a project (used after a turn ends, when
-  // the backend may have written a new session title).
   const refreshConversations = useCallback(async (projectId: string) => {
     try {
       const list = await api.listConversations(projectId);
@@ -79,25 +65,55 @@ export function Sidebar() {
     }
   }, []);
 
+  const refreshProjects = useCallback(async () => {
+    try {
+      const list = await api.listProjects();
+      setProjects(list);
+      // If the active cwd maps to a project, make sure it's expanded and its
+      // conversations are loaded so the sidebar reflects the current chat on
+      // reopen (rebuilt from projects.json + the project's session files).
+      const active = useAppStore.getState().activeCwd;
+      const match = list.find((p) => p.cwd === active);
+      if (match) {
+        setExpanded((s) => ({ ...s, [match.id]: true }));
+        if (!convsRef.current[match.id]) {
+          void refreshConversations(match.id);
+        }
+      }
+    } catch (e) {
+      console.warn("list projects failed", e);
+    }
+  }, [refreshConversations]);
+
+  useEffect(() => {
+    void refreshProjects();
+  }, [refreshProjects]);
+
+  // When the project index may have changed (a new project was created by
+  // picking a directory or sending in a fresh cwd), re-fetch projects.json.
+  useEffect(() => {
+    if (projectTouchedAt > 0) {
+      void refreshProjects();
+    }
+  }, [projectTouchedAt, refreshProjects]);
+
   // When a turn completes the backend derives/updates the session title;
   // re-fetch the active project's conversations so the sidebar reflects it.
-  const touched = state.conversationTouchedAt;
-  const activeProject = state.projectId;
   useEffect(() => {
-    if (touched > 0 && activeProject) {
-      void refreshConversations(activeProject);
+    if (conversationTouchedAt > 0 && projectId) {
+      void refreshConversations(projectId);
     }
-  }, [touched, activeProject, refreshConversations]);
+  }, [conversationTouchedAt, projectId, refreshConversations]);
 
   const openProject = async (p: Project) => {
     setExpanded((s) => ({ ...s, [p.id]: !s[p.id] }));
-    dispatch({ type: "set_active_cwd", cwd: p.cwd });
+    setActiveCwd(p.cwd);
     if (!convs[p.id]) {
       await refreshConversations(p.id);
     }
   };
 
-  const newTask = () => {
+  const handleNewTask = () => {
     if (projects.length === 0) {
       setCreating(true);
       return;
@@ -105,21 +121,21 @@ export function Sidebar() {
     // Lazy creation: don't hit the backend or add a sidebar row yet. The
     // conversation (and its sidebar entry) is created on the first prompt,
     // which doubles as the entry's title (derived by the backend).
-    dispatch({ type: "new_task" });
+    newTask();
   };
 
   return (
     <aside className="flex h-full w-64 shrink-0 flex-col border-r border-[var(--color-hairline)] bg-[var(--color-surface-soft)]">
       {/* Action column — vertical stack, hover-select treatment (no fill). */}
       <div className="flex flex-col gap-0.5 p-2">
-        <SidebarButton icon={<Plus size={15} />} label={t("sidebar.newTask")} onClick={newTask} />
+        <SidebarButton icon={<Plus size={15} />} label={t("sidebar.newTask")} onClick={handleNewTask} />
         <SidebarButton icon={<Search size={15} />} label={t("sidebar.search")} />
         <SidebarButton icon={<Zap size={15} />} label={t("sidebar.skills")} />
         <SidebarButton
           icon={<Table2 size={15} />}
           label={t("sidebar.data")}
-          active={state.activeView === "data"}
-          onClick={() => dispatch({ type: "open_data_view" })}
+          active={activeView === "data"}
+          onClick={() => openDataView()}
         />
       </div>
 
@@ -130,7 +146,7 @@ export function Sidebar() {
             setCreating(false);
             await refreshProjects();
             setExpanded((s) => ({ ...s, [p.id]: true }));
-            dispatch({ type: "set_active_cwd", cwd: p.cwd });
+            setActiveCwd(p.cwd);
           }}
         />
       )}
@@ -164,16 +180,9 @@ export function Sidebar() {
                   <ConversationRow
                     key={c.id}
                     conv={c}
-                    active={
-                      state.projectId === p.id && state.conversationId === c.id
-                    }
+                    active={projectId === p.id && conversationId === c.id}
                     onClick={() =>
-                      dispatch({
-                        type: "select_conversation",
-                        projectId: p.id,
-                        conversationId: c.id,
-                        cwd: c.cwd,
-                      })
+                      selectConversation(p.id, c.id, c.cwd)
                     }
                   />
                 ))}
@@ -193,7 +202,7 @@ export function Sidebar() {
         <SidebarButton
           icon={<Settings size={15} />}
           label={t("sidebar.settings")}
-          onClick={() => dispatch({ type: "open_settings" })}
+          onClick={() => openSettings()}
         />
       </div>
     </aside>

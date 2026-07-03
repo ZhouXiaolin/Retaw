@@ -23,7 +23,7 @@ import {
   skillsToCommands,
   type SlashCommand,
 } from "./slashCommands";
-import { useApp } from "../../store/app";
+import { useAppStore } from "../../store/app";
 
 interface PromptBoxProps {
   onSend: (text: string) => void;
@@ -40,7 +40,7 @@ interface PromptBoxProps {
 
 export function PromptBox(props: PromptBoxProps) {
   const { t } = useTranslation();
-  const { state } = useApp();
+  const skills = useAppStore((s) => s.skills);
   const [text, setText] = useState("");
   const [activeCommand, setActiveCommand] = useState<SlashCommand | null>(null);
   const [highlightIndex, setHighlightIndex] = useState(0);
@@ -48,8 +48,8 @@ export function PromptBox(props: PromptBoxProps) {
 
   // Skills come from the store (sourced from ~/.flown/skills via the backend).
   const skillCommands = useMemo(
-    () => skillsToCommands(state.skills),
-    [state.skills],
+    () => skillsToCommands(skills),
+    [skills],
   );
   // Built-ins first, then dynamic skills — same order the menu renders.
   const catalog = useMemo(

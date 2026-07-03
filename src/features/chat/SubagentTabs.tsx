@@ -21,7 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import { api } from "../../lib/api";
-import { useAppOptional, type ChatEntry } from "../../store/app";
+import { useAppStore, type ChatEntry } from "../../store/app";
 import { historyRowToEntries } from "./useConversationHistory";
 
 /** One open subagent conversation rendered as a tab. */
@@ -60,16 +60,15 @@ const POLL_INTERVAL_MS = 800;
 const SubagentTabsContext = createContext<SubagentTabsValue | null>(null);
 
 export function SubagentTabsProvider({ children }: { children: ReactNode }) {
-  const appCtx = useAppOptional();
+  // Home dir from the app config (for tilde-shortening paths in tool rows),
+  // read live so it's available once config loads.
+  const homeDir = useAppStore((s) => s.config?.homeDir ?? null);
   const [tabs, setTabs] = useState<SubagentTab[]>([]);
   const [activeTab, setActiveTab] = useState<string | null>(null);
   // Mirror of tabs for the polling loop to read without resubscribing each
   // render. Updated in lockstep with `tabs`.
   const tabsRef = useRef<SubagentTab[]>([]);
   tabsRef.current = tabs;
-  // Home dir from the app config (for tilde-shortening paths in tool rows),
-  // read live so it's available once config loads.
-  const homeDir = appCtx?.state?.config?.homeDir;
   const homeDirRef = useRef<string | null | undefined>(homeDir);
   homeDirRef.current = homeDir;
 

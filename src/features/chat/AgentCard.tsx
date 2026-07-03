@@ -1,6 +1,7 @@
 import { memo, useMemo } from "react";
 import { Bot, ExternalLink } from "lucide-react";
-import { useAppOptional, type ChatEntry } from "../../store/app";
+import { useShallow } from "zustand/react/shallow";
+import { useAppStore, type ChatEntry } from "../../store/app";
 import { useSubagentTabs } from "./SubagentTabs";
 import { parseAgentCommand, safeParse } from "./agentCommand";
 
@@ -21,27 +22,32 @@ export const AgentCard = memo(function AgentCard({
 }: {
   entry: Extract<ChatEntry, { kind: "tool" }>;
 }) {
-  const ctx = useAppOptional();
+  const { messages, streaming, projectId } = useAppStore(
+    useShallow((s) => ({
+      messages: s.messages,
+      streaming: s.streaming,
+      projectId: s.projectId,
+    })),
+  );
   const { openTab, setActiveTab, tabs } = useSubagentTabs();
 
   const parsed = useMemo(() => parseAgentCommand(entry.input), [entry.input]);
   // The matching tool-result (same toolCallId) holds the curl's stdout, which
   // begins with the `run_start` event carrying the subagent's conversation id.
   const result = useMemo(() => {
-    const messages = ctx?.state?.messages ?? [];
     return messages.find(
       (m): m is Extract<ChatEntry, { kind: "tool-result" }> =>
         m.kind === "tool-result" && m.toolCallId === entry.toolCallId,
     );
-  }, [ctx?.state?.messages, entry.toolCallId]);
+  }, [messages, entry.toolCallId]);
 
   const runStart = useMemo(
     () => (result ? parseRunStart(result.text) : null),
     [result],
   );
 
-  const streaming =
-    !result && (entry.streaming || !!ctx?.state?.streaming);
+  const streamingNow =
+    !result && (entry.streaming || streaming);
   const errored = !!result?.isError;
 
   const agentName = parsed?.agent ?? "subagent";
@@ -50,13 +56,13 @@ export const AgentCard = memo(function AgentCard({
   const alreadyOpen = convId ? tabs.some((t) => t.convId === convId) : false;
 
   const onClick = () => {
-    if (!convId || !ctx?.state?.projectId) return;
+    if (!convId || !projectId) return;
     if (alreadyOpen) {
       setActiveTab(convId);
     } else {
       openTab({
         convId,
-        projectId: ctx.state.projectId,
+        projectId,
         agent: agentName,
         prompt: promptPreview,
       });
@@ -79,7 +85,7 @@ export const AgentCard = memo(function AgentCard({
         <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--color-muted-soft)]">
           {promptPreview}
         </span>
-        <AgentStatus streaming={streaming} errored={errored} done={!!result} />
+        <AgentStatus streaming={streamingNow} errored={errored} done={!!result} />
         {convId ? (
           <ExternalLink size={13} className="shrink-0 text-[var(--color-muted-soft)]" />
         ) : null}

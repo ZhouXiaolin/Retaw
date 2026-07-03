@@ -1,8 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, GitBranch } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import { Markdown } from "../../components/Markdown";
-import { useAppOptional, type ChatEntry } from "../../store/app";
+import { useAppStore, type ChatEntry } from "../../store/app";
 import { AgentCard } from "./AgentCard";
 import { parseAgentCommand } from "./agentCommand";
 import { DiffView } from "./DiffView";
@@ -97,11 +98,16 @@ function EntryBody({ entry }: { entry: ChatEntry }) {
 }
 
 function AssistantActions({ entry }: { entry: ChatEntry }) {
-  // Optional so this row also renders in tests that mount MessageItem without
-  // an AppProvider; outside a provider the branch button is simply disabled.
-  const ctx = useAppOptional();
-  const state = ctx?.state;
-  const dispatch = ctx?.dispatch;
+  // Subscribe to just the fields this row needs to decide copy/fork visibility.
+  const { messages, streaming, projectId, conversationId, startBranchPreview } = useAppStore(
+    useShallow((s) => ({
+      messages: s.messages,
+      streaming: s.streaming,
+      projectId: s.projectId,
+      conversationId: s.conversationId,
+      startBranchPreview: s.startBranchPreview,
+    })),
+  );
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
@@ -117,14 +123,12 @@ function AssistantActions({ entry }: { entry: ChatEntry }) {
   // The buttons belong only on the *final* assistant text of a turn — never on
   // intermediate text blocks (a turn can emit text → tools → more text). That
   // means two things must hold:
-  //   1. The turn is over (`state.streaming` clears on `agent_end`). Before
-  //      that we can't know whether more text is coming.
+  //   1. The turn is over (`streaming` clears on `agent_end`). Before that we
+  //      can't know whether more text is coming.
   //   2. This row is the last `assistant-markdown` entry before the next user
   //      message (or end of transcript). Tool/thinking rows between here and
   //      the next user turn don't count — they're not assistant text.
-  const messages = state?.messages;
   const isFinalAssistantText = (() => {
-    if (!messages) return true; // no provider (tests): treat as final
     const idx = messages.findIndex((m) => m.id === entry.id);
     if (idx === -1) return true;
     for (let i = idx + 1; i < messages.length; i++) {
@@ -133,7 +137,7 @@ function AssistantActions({ entry }: { entry: ChatEntry }) {
     }
     return true; // nothing after → this is the turn's last text
   })();
-  const turnDone = !ctx || !state?.streaming;
+  const turnDone = !streaming;
   const visible = turnDone && isFinalAssistantText;
 
   const onCopy = async () => {
@@ -149,15 +153,14 @@ function AssistantActions({ entry }: { entry: ChatEntry }) {
 
   // Branching requires a persisted server entry id + an active conversation.
   // Live rows that haven't been reloaded from history have no entryId yet.
-  const canBranch =
-    !!entry.entryId && !!state?.projectId && !!state?.conversationId && !!dispatch;
+  const canBranch = !!entry.entryId && !!projectId && !!conversationId;
 
   // Start a *branch preview*: crop the chat to this entry (frontend only) and
   // let the PromptBox wait for input. The next message the user sends both
   // names and commits the branch (handled in useChat.send). Esc cancels.
   const onBranch = () => {
-    if (!canBranch || !entry.entryId || !dispatch) return;
-    dispatch({ type: "start_branch_preview", fromEntryId: entry.entryId });
+    if (!canBranch || !entry.entryId) return;
+    startBranchPreview(entry.entryId);
   };
 
   if (!visible) return null;
@@ -287,17 +290,16 @@ function ToolResultEntry({ entry }: { entry: Extract<ChatEntry, { kind: "tool-re
 
   // Suppress the raw output row when the matching tool call is a subagent
   // invocation — the AgentCard (rendered on the tool row) owns that output.
-  const ctx = useAppOptional();
+  const messages = useAppStore((s) => s.messages);
   const isSubagentResult = useMemo(() => {
     if (entry.toolName !== "bash") return false;
-    const messages = ctx?.state?.messages ?? [];
     return messages.some(
       (m) =>
         m.kind === "tool" &&
         m.toolCallId === entry.toolCallId &&
         parseAgentCommand(m.input),
     );
-  }, [ctx?.state?.messages, entry.toolCallId, entry.toolName]);
+  }, [messages, entry.toolCallId, entry.toolName]);
   if (isSubagentResult) return null;
 
   if (diff) return <DiffView diff={diff} showLineNumbers={false} />;

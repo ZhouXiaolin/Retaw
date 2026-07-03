@@ -13,16 +13,16 @@
 import { Bot, X } from "lucide-react";
 import { ChatVirtualList } from "./ChatVirtualList";
 import { useSubagentTabs } from "./SubagentTabs";
-import { useApp } from "../../store/app";
+import { useAppStore } from "../../store/app";
 
 export function ChatView() {
-  const { state } = useApp();
+  const messages = useAppStore((s) => s.messages);
   const { tabs, activeTab, setActiveTab, closeTab } = useSubagentTabs();
 
   const activeSubagent = activeTab
     ? tabs.find((t) => t.convId === activeTab)
     : null;
-  const entries = activeSubagent ? activeSubagent.messages : state.messages;
+  const entries = activeSubagent ? activeSubagent.messages : messages;
 
   return (
     <div className="flex h-full flex-col">

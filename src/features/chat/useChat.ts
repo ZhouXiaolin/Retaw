@@ -4,7 +4,7 @@ import { useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../lib/api";
 import { streamPrompt, type SseEvent } from "../../lib/sse";
-import { useApp } from "../../store/app";
+import { useAppStore } from "../../store/app";
 import { toolCallEntry, toolResultEntry } from "./toolFormatting";
 
 function uid() {
@@ -18,7 +18,6 @@ export interface UseChatOptions {
 }
 
 export function useChat(options: UseChatOptions = {}) {
-  const { state, dispatch } = useApp();
   const { t } = useTranslation();
   const abortRef = useRef<AbortController | null>(null);
 
@@ -27,46 +26,36 @@ export function useChat(options: UseChatOptions = {}) {
   const onNeedDirectoryRef = useRef(options.onNeedDirectory);
   onNeedDirectoryRef.current = options.onNeedDirectory;
 
-  // Track the conversation the UI is currently viewing. While a background
-  // stream (from a different conversation) keeps running, its deltas must NOT
-  // be written into the active view — they're persisted server-side and
-  // reloaded on switch-back. `dispatch` writes to a single global message
-  // list, so we gate message-mutating actions on this check.
-  const activeConvRef = useRef<{ projectId: string | null; conversationId: string | null }>({
-    projectId: state.projectId,
-    conversationId: state.conversationId,
-  });
-  activeConvRef.current = { projectId: state.projectId, conversationId: state.conversationId };
-
+  // `send` reads every store field via getState() (zustand's latest-value read)
+  // instead of closing over reactive state — so its identity stays stable
+  // across renders and streaming-delta churn never recreates it. This also
+  // replaces the old `activeConvRef` mirror: getState().conversationId is
+  // always current, including mid-stream when the user switches conversations.
   const send = useCallback(
     async (text: string) => {
+      const store = useAppStore.getState();
       // No working directory yet (empty state): refuse to send and surface a
       // request to pick a folder. The PromptBox/AppShell layer listens for
       // this and opens the directory picker rather than starting a chat.
-      if (!state.activeCwd) {
+      if (!store.activeCwd) {
         onNeedDirectoryRef.current?.();
         return;
       }
 
       // Ensure there's an active conversation in the selected working directory.
-      let { projectId, conversationId } = state;
+      let { projectId, conversationId } = store;
       if (!projectId) {
-        const project = await api.ensureProject(state.activeCwd);
+        const project = await api.ensureProject(store.activeCwd);
         projectId = project.id;
-        dispatch({ type: "set_active_cwd", cwd: project.cwd });
+        store.setActiveCwd(project.cwd);
         // A brand-new project was just written to projects.json — nudge the
         // sidebar to re-fetch so it appears without a manual refresh.
-        dispatch({ type: "touch_projects" });
+        store.touchProjects();
       }
       if (!conversationId) {
         const conv = await api.createConversation(projectId);
         conversationId = conv.id;
-        dispatch({
-          type: "select_conversation",
-          projectId,
-          conversationId,
-          cwd: conv.cwd,
-        });
+        store.selectConversation(projectId, conversationId, conv.cwd);
       }
 
       // Branch preview commit: if the user clicked "branch from here", the chat
@@ -81,10 +70,10 @@ export function useChat(options: UseChatOptions = {}) {
       // The branch tree already shows each node's own message content first,
       // so the new branch is naturally represented by its first message.
       // Slash commands don't make a usable branch, so they cancel the preview.
-      const branchFromEntryId = state.branchFromEntryId;
+      const branchFromEntryId = store.branchFromEntryId;
       const isSlashCommand = text.trimStart().startsWith("/");
       if (branchFromEntryId && isSlashCommand) {
-        dispatch({ type: "cancel_branch_preview" });
+        store.cancelBranchPreview();
       }
       if (branchFromEntryId && !isSlashCommand) {
         try {
@@ -96,8 +85,8 @@ export function useChat(options: UseChatOptions = {}) {
           // streaming so the message isn't sent on the wrong branch. Restore
           // the main view; the user can retry once the branch commits.
           console.warn("commit branch failed", err);
-          dispatch({ type: "cancel_branch_preview" });
-          dispatch({ type: "end_assistant" });
+          useAppStore.getState().cancelBranchPreview();
+          useAppStore.getState().endAssistant();
           return;
         }
       }
@@ -106,12 +95,12 @@ export function useChat(options: UseChatOptions = {}) {
       // commands, which are dispatched by the backend and shouldn't appear as
       // a user bubble (their result surfaces as a system row instead).
       if (!isSlashCommand) {
-        dispatch({ type: "add_entry", entry: { id: uid(), kind: "user-message", text } });
+        useAppStore.getState().addEntry({ id: uid(), kind: "user-message", text });
       }
 
       // 2. Mark the response as streaming. Content rows are appended when their
       // first SSE delta arrives, preserving the server's event order.
-      dispatch({ type: "start_response" });
+      useAppStore.getState().startResponse();
 
       // 3. Stream SSE events and map each event to its transcript EntryKind.
       const ctrl = new AbortController();
@@ -122,72 +111,64 @@ export function useChat(options: UseChatOptions = {}) {
       // background harness keeps running and persists, but we stop mutating the
       // (now different) active view — it'll be reloaded on switch-back.
       const streamConvId = conversationId;
-      const isActive = () => activeConvRef.current.conversationId === streamConvId;
+      const isActive = () => useAppStore.getState().conversationId === streamConvId;
 
       const onEvent = (e: SseEvent) => {
+        const s = useAppStore.getState();
         // Always-apply control events first (they toggle streaming flags /
         // counters and are safe regardless of which conversation is shown).
         if (e.type === "agent_end") {
-          dispatch({ type: "end_assistant" });
+          s.endAssistant();
           // The backend derives the session title after the first turn;
           // nudge the sidebar to re-fetch so the new title shows up.
-          dispatch({ type: "touch_conversation" });
+          s.touchConversation();
           return;
         }
         // Message-mutating events only apply to the active view.
         if (!isActive()) return;
         switch (e.type) {
           case "text_start":
-            dispatch({ type: "start_assistant_content", contentIndex: e.contentIndex });
+            s.startAssistantContent(e.contentIndex);
             break;
           case "text_delta":
-            dispatch({ type: "append_assistant_delta", contentIndex: e.contentIndex, delta: e.delta });
+            s.appendAssistantDelta(e.contentIndex, e.delta);
             break;
           case "text_end":
-            dispatch({ type: "end_assistant_content", contentIndex: e.contentIndex, content: e.content });
+            s.endAssistantContent(e.contentIndex, e.content);
             break;
           case "thinking_start":
-            dispatch({ type: "start_thinking", contentIndex: e.contentIndex });
+            s.startThinking(e.contentIndex);
             break;
           case "thinking_delta":
-            dispatch({ type: "append_thinking_delta", contentIndex: e.contentIndex, delta: e.delta });
+            s.appendThinkingDelta(e.contentIndex, e.delta);
             break;
           case "thinking_end":
-            dispatch({ type: "end_thinking", contentIndex: e.contentIndex, content: e.content });
+            s.endThinking(e.contentIndex, e.content);
             break;
           case "tool_call_start":
           case "tool_call_delta":
           case "tool_call_end":
             break;
           case "tool_call":
-            dispatch({ type: "add_tool_call", entry: toolCallEntry(e, state.config?.homeDir) });
+            s.addToolCall(toolCallEntry(e, s.config?.homeDir));
             break;
           case "tool_result":
-            dispatch({ type: "add_tool_result", entry: toolResultEntry(e) });
+            s.addToolResult(toolResultEntry(e));
             break;
           case "compaction_start":
-            dispatch({
-              type: "add_entry",
-              entry: { id: uid(), kind: "system-message", text: t("compaction.starting") },
-            });
+            s.addEntry({ id: uid(), kind: "system-message", text: t("compaction.starting") });
             break;
           case "compaction_done": {
             const note =
               e.tokensBefore > 0
                 ? `${t("compaction.done")} (${e.tokensBefore.toLocaleString()})`
                 : t("compaction.done");
-            dispatch({
-              type: "add_entry",
-              entry: { id: uid(), kind: "system-message", text: note },
-            });
+            s.addEntry({ id: uid(), kind: "system-message", text: note });
             break;
           }
           case "error":
-            dispatch({
-              type: "add_entry",
-              entry: { id: uid(), kind: "error-message", text: e.message },
-            });
-            dispatch({ type: "end_assistant" });
+            s.addEntry({ id: uid(), kind: "error-message", text: e.message });
+            s.endAssistant();
             break;
           default:
             break;
@@ -200,42 +181,45 @@ export function useChat(options: UseChatOptions = {}) {
           conversationId,
           {
             text,
-            model: state.model.model,
-            thinkingLevel: state.model.thinkingLevel,
+            model: s_model(),
+            thinkingLevel: s_thinkingLevel(),
           },
           onEvent,
           ctrl.signal,
         );
       } catch (err) {
         if (!ctrl.signal.aborted && isActive()) {
-          dispatch({
-            type: "add_entry",
-            entry: { id: uid(), kind: "error-message", text: String(err) },
-          });
+          useAppStore.getState().addEntry({ id: uid(), kind: "error-message", text: String(err) });
         }
-        dispatch({ type: "end_assistant" });
+        useAppStore.getState().endAssistant();
       } finally {
         // Whether the branch committed cleanly (agent_end), errored, or was
         // aborted — clear any pending branch-preview backup so it can't later
         // restore over the new branch's messages. No-op when not previewing.
         if (branchFromEntryId && !isSlashCommand) {
-          dispatch({ type: "commit_branch" });
+          useAppStore.getState().commitBranch();
         }
         abortRef.current = null;
       }
     },
-    [state, dispatch, t],
+    [t],
   );
+
+  // Helpers so the streamPrompt call captures the model selection at send time
+  // (the same "frozen at invocation" semantics the old closure had).
+  const s_model = useCallback(() => useAppStore.getState().model.model, []);
+  const s_thinkingLevel = useCallback(() => useAppStore.getState().model.thinkingLevel, []);
 
   const stop = useCallback(() => {
     if (abortRef.current) {
       abortRef.current.abort();
     }
-    if (state.projectId && state.conversationId) {
-      void api.abort(state.projectId, state.conversationId).catch(() => {});
+    const s = useAppStore.getState();
+    if (s.projectId && s.conversationId) {
+      void api.abort(s.projectId, s.conversationId).catch(() => {});
     }
-    dispatch({ type: "end_assistant" });
-  }, [state.projectId, state.conversationId, dispatch]);
+    s.endAssistant();
+  }, []);
 
   return { send, stop };
 }

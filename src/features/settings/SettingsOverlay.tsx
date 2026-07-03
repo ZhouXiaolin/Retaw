@@ -23,13 +23,25 @@ import {
   Loader2,
 } from "lucide-react";
 import i18n from "../../i18n";
-import { useApp } from "../../store/app";
+import { useShallow } from "zustand/react/shallow";
+import { useAppStore } from "../../store/app";
 import type {
   ApiFormat,
   CustomProvider,
   CustomProviderModel,
   UiPrefs,
 } from "../../store/app";
+import {
+  Field,
+  FieldGroup,
+  Placeholder,
+  ReadOnlyField,
+  Row,
+  SegmentedControl,
+  Select,
+  TextInput,
+  Toggle,
+} from "../../components/form";
 import { api, type ConfiguredProvider, type McpServerDto, type ModelSummary, type SkillDto } from "../../lib/api";
 
 type SectionId = "general" | "model" | "skills" | "mcp" | "usage";
@@ -44,22 +56,27 @@ const SECTIONS: { id: SectionId; icon: React.ReactNode }[] = [
 
 export function SettingsOverlay() {
   const { t } = useTranslation();
-  const { state, dispatch } = useApp();
+  const { settingsOpen, closeSettings } = useAppStore(
+    useShallow((s) => ({
+      settingsOpen: s.settingsOpen,
+      closeSettings: s.closeSettings,
+    })),
+  );
   const [section, setSection] = useState<SectionId>("general");
 
   // ESC closes the overlay.
   useEffect(() => {
-    if (!state.settingsOpen) return;
+    if (!settingsOpen) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") dispatch({ type: "close_settings" });
+      if (e.key === "Escape") closeSettings();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [state.settingsOpen, dispatch]);
+  }, [settingsOpen, closeSettings]);
 
   return (
     <AnimatePresence>
-      {state.settingsOpen && (
+      {settingsOpen && (
         <motion.div
           key="settings"
           initial={{ opacity: 0 }}
@@ -67,7 +84,7 @@ export function SettingsOverlay() {
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
           className="fixed inset-0 z-40 flex items-center justify-center bg-[var(--color-scrim)] p-6"
-          onClick={() => dispatch({ type: "close_settings" })}
+          onClick={() => closeSettings()}
         >
           <motion.div
             initial={{ opacity: 0, y: 16, scale: 0.98 }}
@@ -85,7 +102,7 @@ export function SettingsOverlay() {
                 </h2>
                 <button
                   type="button"
-                  onClick={() => dispatch({ type: "close_settings" })}
+                  onClick={() => closeSettings()}
                   aria-label={t("settings.close")}
                   className="rounded-[var(--radius-sm)] p-1 text-[var(--color-muted)] hover:bg-[var(--color-surface-card)] hover:text-[var(--color-ink)]"
                 >
@@ -149,11 +166,11 @@ function SettingsRail({
 
 function GeneralSection() {
   const { t } = useTranslation();
-  const { state, dispatch } = useApp();
-  const ui = state.ui;
+  const ui = useAppStore((s) => s.ui);
+  const setUiPrefs = useAppStore((s) => s.setUiPrefs);
 
   const setUi = (patch: Partial<UiPrefs>) => {
-    dispatch({ type: "set_ui_prefs", patch });
+    setUiPrefs(patch);
     if (patch.language && patch.language !== ui.language) {
       void i18n.changeLanguage(patch.language);
     }
@@ -342,15 +359,24 @@ function CodePreview({
 
 function ModelSection() {
   const { t } = useTranslation();
-  const { state, dispatch } = useApp();
+  const { config, customProviders, setProviderEnabled, removeCustomProvider, addCustomProvider } =
+    useAppStore(
+      useShallow((s) => ({
+        config: s.config,
+        customProviders: s.customProviders,
+        setProviderEnabled: s.setProviderEnabled,
+        removeCustomProvider: s.removeCustomProvider,
+        addCustomProvider: s.addCustomProvider,
+      })),
+    );
   const [adding, setAdding] = useState(false);
-  const defaultProviderId = state.config?.defaultModel?.provider;
-  const configured = state.config?.providers ?? [];
+  const defaultProviderId = config?.defaultModel?.provider;
+  const configured = config?.providers ?? [];
   // Manual entry is the primary path: prefer a custom provider for the initial
   // selection, then the default provider, then the first configured one. The
   // rail leads with the custom group to match the manual-first design.
   const [selectedId, setSelectedId] = useState<string | null>(
-    state.customProviders[0]?.id ??
+    customProviders[0]?.id ??
       defaultProviderId ??
       configured[0]?.id ??
       null,
@@ -364,7 +390,7 @@ function ModelSection() {
 
   const selectedConfig = selectedId ? configured.find((p) => p.id === selectedId) : null;
   const selectedCustom = selectedId
-    ? state.customProviders.find((p) => p.id === selectedId)
+    ? customProviders.find((p) => p.id === selectedId)
     : null;
 
   return (
@@ -390,7 +416,7 @@ function ModelSection() {
               {t("settings.model.customGroup")}
             </p>
             <div className="flex flex-col gap-1">
-              {state.customProviders.map((p) => (
+              {customProviders.map((p) => (
                 <ProviderChip
                   key={p.id}
                   provider={p}
@@ -399,15 +425,8 @@ function ModelSection() {
                     setSelectedId(p.id);
                     setAdding(false);
                   }}
-                  onToggle={(enabled) =>
-                    dispatch({ type: "set_provider_enabled", id: p.id, enabled })
-                  }
-                  onRemove={() =>
-                    dispatch({
-                      type: "remove_custom_provider",
-                      id: p.id,
-                    })
-                  }
+                  onToggle={(enabled) => setProviderEnabled(p.id, enabled)}
+                  onRemove={() => removeCustomProvider(p.id)}
                 />
               ))}
             </div>
@@ -464,7 +483,7 @@ function ModelSection() {
                 <ProviderForm
                   onCancel={() => setAdding(false)}
                   onSubmit={(provider) => {
-                    dispatch({ type: "add_custom_provider", provider });
+                    addCustomProvider(provider);
                     setAdding(false);
                   }}
                 />
@@ -515,15 +534,20 @@ function ConfigProviderChip({
 
 function ConfigProviderDetail({ provider }: { provider: ConfiguredProvider }) {
   const { t } = useTranslation();
-  const { state } = useApp();
+  const { models, defaultModel } = useAppStore(
+    useShallow((s) => ({
+      models: s.models,
+      defaultModel: s.config?.defaultModel ?? null,
+    })),
+  );
   // The model list comes back from the backend already filtered by
   // `providers.<id>.models` in config.json — so this is the user's *selected*
   // subset for the provider (e.g. just `openrouter/free` rather than the full
   // openrouter registry). When no `models` array is configured, the backend
   // surfaces every registered model and we label it "available" instead.
-  const models = state.models.filter((m) => m.provider === provider.id);
+  const providerModels = models.filter((m) => m.provider === provider.id);
   const isPinned = !!provider.models;
-  const isDefault = state.config?.defaultModel?.provider === provider.id;
+  const isDefault = defaultModel?.provider === provider.id;
   // The API / Coding Plan tag is switchable: a coding plan hits the same
   // endpoint as a plain API key, it just adds server-side usage metering, so
   // the user can flip between the two. The id-derived value is the initial
@@ -605,14 +629,13 @@ function ConfigProviderDetail({ provider }: { provider: ConfiguredProvider }) {
             fixed header / usage / fields and scrolls internally, so the detail
             pane itself never shows a scrollbar. */}
         <div className="scrollbar-inset flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5">
-          {models.length === 0 && (
+          {providerModels.length === 0 && (
             <span className="text-[12px] text-[var(--color-muted-soft)]">
               {t("settings.model.noModels")}
             </span>
           )}
-          {models.map((m) => {
-            const activeDefault =
-              state.config?.defaultModel?.modelId === m.id && isDefault;
+          {providerModels.map((m) => {
+            const activeDefault = defaultModel?.modelId === m.id && isDefault;
             return (
               <span
                 key={m.id}
@@ -827,36 +850,7 @@ function providerKindLabel(id: string): "api" | "coding-plan" {
   return id.includes("-coding-plan") ? "coding-plan" : "api";
 }
 
-// A title + read-only inputbox. Mirrors the `text-input` design token (cream
-// canvas, hairline border, radius-md, ~40px tall) but non-interactive: the
-// values originate from ~/.flown/config.json and are surfaced for inspection,
-// not editing. The title runs caption-uppercase to sit a tone above the value.
-function ReadOnlyField({
-  label,
-  value,
-  mono,
-}: {
-  label: string;
-  value?: string | null;
-  mono?: boolean;
-}) {
-  const display = value && value.length > 0 ? value : "—";
-  return (
-    <label className="block space-y-1">
-      <span className="block text-[11px] font-medium uppercase tracking-[1.5px] text-[var(--color-muted-soft)]">
-        {label}
-      </span>
-      <div
-        className={`flex h-[40px] w-full items-center truncate rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-3 text-[13px] text-[var(--color-ink)] ${
-          mono ? "font-mono" : ""
-        }`}
-        title={display}
-      >
-        {display}
-      </div>
-    </label>
-  );
-}
+// ReadOnlyField lives in ../../components/form (shared design-system primitive).
 
 function ProviderChip({
   provider,
@@ -1840,213 +1834,9 @@ function dotForStatus(status: string): string {
 
 // ── Shared primitives ───────────────────────────────────────────────────
 //
-// (MCP section defined above; shared field/control primitives below.)
-
-function FieldGroup({
-  title,
-  children,
-  fill,
-}: {
-  title: string;
-  children: React.ReactNode;
-  /** When true, the group fills its parent's available height (flex-1 +
-   *  min-h-0) and stretches its body to match — used by the Model section so its
-   *  inner rail + detail panes own their own scroll instead of the body. Other
-   *  sections stay content-height. */
-  fill?: boolean;
-}) {
-  return (
-    <section
-      className={`rounded-[var(--radius-lg)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-4 ${
-        fill ? "flex min-h-0 flex-1 flex-col" : ""
-      }`}
-    >
-      <p className="pb-3 text-[11px] font-medium uppercase tracking-[1.5px] text-[var(--color-muted-soft)]">
-        {title}
-      </p>
-      <div className={`space-y-3 ${fill ? "flex min-h-0 flex-1 flex-col" : ""}`}>
-        {children}
-      </div>
-    </section>
-  );
-}
-
-function Row({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <span className="text-[13px] text-[var(--color-body)]">{label}</span>
-      <div className="flex items-center">{children}</div>
-    </div>
-  );
-}
-
-function Field({
-  label,
-  hint,
-  compact,
-  fill,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  compact?: boolean;
-  /** When true, the field fills its parent's remaining height (flex-1 + min-h-0)
-   *  as a column — used for the selected-models list so it, not the whole
-   *  detail pane, is what scrolls when space is short. */
-  fill?: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <label
-      className={`min-h-0 ${
-        fill
-          ? "flex flex-1 flex-col space-y-1"
-          : `block ${compact ? "space-y-0.5" : "space-y-1"}`
-      }`}
-    >
-      <span
-        className={`block text-[12px] font-medium text-[var(--color-body-strong)] ${
-          fill ? "shrink-0" : ""
-        }`}
-      >
-        {label}
-      </span>
-      {children}
-      {hint && (
-        <span className="block shrink-0 text-[11px] text-[var(--color-muted-soft)]">
-          {hint}
-        </span>
-      )}
-    </label>
-  );
-}
-
-function TextInput({
-  value,
-  onChange,
-  placeholder,
-  type = "text",
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  placeholder?: string;
-  type?: string;
-}) {
-  return (
-    // TextInput is always rendered inside <Field>, a real <label>, so the
-    // input inherits its accessible name from the wrapping label element.
-    // react-doctor-disable-next-line control-has-associated-label
-    <input
-      type={type}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      placeholder={placeholder}
-      className="block w-full rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-2.5 py-1.5 text-[13px] text-[var(--color-ink)] outline-none focus:border-[var(--color-primary)]"
-    />
-  );
-}
-
-function Select<T extends string>({
-  value,
-  onChange,
-  options,
-  disabled,
-}: {
-  value: T;
-  onChange: (v: T) => void;
-  options: { value: T; label: string }[];
-  disabled?: boolean;
-}) {
-  return (
-    <select
-      value={value}
-      onChange={(e) => onChange(e.target.value as T)}
-      disabled={disabled}
-      className="block w-full rounded-[var(--radius-md)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] px-2.5 py-1.5 text-[13px] text-[var(--color-ink)] outline-none focus:border-[var(--color-primary)] disabled:cursor-not-allowed disabled:text-[var(--color-muted)]"
-    >
-      {options.map((opt) => (
-        <option key={opt.value} value={opt.value}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
-  );
-}
-
-function SegmentedControl<T extends string>({
-  value,
-  onChange,
-  options,
-}: {
-  value: T;
-  onChange: (v: T) => void;
-  options: { value: T; label: string }[];
-}) {
-  return (
-    <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--color-hairline)] bg-[var(--color-canvas)] p-0.5">
-      {options.map((opt) => {
-        const active = opt.value === value;
-        return (
-          <button
-            key={opt.value}
-            type="button"
-            onClick={() => onChange(opt.value)}
-            className={`rounded-[var(--radius-xs)] px-2.5 py-1 text-[12px] transition-colors ${
-              active
-                ? "bg-[var(--color-surface-card)] text-[var(--color-ink)]"
-                : "text-[var(--color-muted)] hover:text-[var(--color-ink)]"
-            }`}
-          >
-            {opt.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function Toggle({
-  checked,
-  onChange,
-  "aria-label": ariaLabel,
-}: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  "aria-label"?: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={ariaLabel}
-      onClick={() => onChange(!checked)}
-      className={`relative h-[20px] w-[36px] rounded-full transition-colors ${
-        checked ? "bg-[var(--color-primary)]" : "bg-[var(--color-hairline)]"
-      }`}
-    >
-      <span
-        className={`absolute left-[2px] top-[2px] h-[16px] w-[16px] rounded-full bg-white shadow-sm transition-transform ${
-          checked ? "translate-x-[16px]" : "translate-x-0"
-        }`}
-      />
-    </button>
-  );
-}
-
-function Placeholder({ text }: { text: string }) {
-  return (
-    <div className="flex h-full min-h-[280px] items-center justify-center rounded-[var(--radius-lg)] border border-dashed border-[var(--color-hairline)] bg-[var(--color-surface-soft)] text-[14px] text-[var(--color-muted)]">
-      {text}
-    </div>
-  );
-}
+// FieldGroup / Row / Field / TextInput / Select / SegmentedControl / Toggle /
+// ReadOnlyField / Placeholder live in ../../components/form — see that file
+// for the design-system vocabulary shared across surfaces.
 
 function cryptoRandomId() {
   const bytes = new Uint8Array(8);

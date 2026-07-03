@@ -9,6 +9,7 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import { useCallback } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Sidebar } from "./Sidebar";
 import { PromptBox } from "../features/promptbox/PromptBox";
@@ -18,12 +19,32 @@ import { useConversationHistory } from "../features/chat/useConversationHistory"
 import { BranchTreePanel } from "../features/branches/BranchTreePanel";
 import { SettingsOverlay } from "../features/settings/SettingsOverlay";
 import { DataView } from "../features/data/DataView";
-import { useApp } from "../store/app";
+import { useAppStore } from "../store/app";
 import { api } from "../lib/api";
 
 export function AppShell() {
   const { t } = useTranslation();
-  const { state, dispatch } = useApp();
+  const {
+    streaming,
+    activeCwd,
+    contextTokens,
+    activeView,
+    models,
+    model,
+    setActiveCwd,
+    touchProjects,
+  } = useAppStore(
+    useShallow((s) => ({
+      streaming: s.streaming,
+      activeCwd: s.activeCwd,
+      contextTokens: s.contextTokens,
+      activeView: s.activeView,
+      models: s.models,
+      model: s.model,
+      setActiveCwd: s.setActiveCwd,
+      touchProjects: s.touchProjects,
+    })),
+  );
 
   const pickDirectory = useCallback(async () => {
     try {
@@ -38,11 +59,12 @@ export function AppShell() {
         console.warn("ensure project failed", e);
         return null;
       });
-      dispatch({ type: "set_active_cwd", cwd });
+      setActiveCwd(cwd);
       if (project) {
-        dispatch({ type: "touch_projects" });
-        if (state.projectId && state.projectId !== project.id) {
-          await api.updateProject(state.projectId, { cwd }).catch((e) => {
+        touchProjects();
+        const currentProjectId = useAppStore.getState().projectId;
+        if (currentProjectId && currentProjectId !== project.id) {
+          await api.updateProject(currentProjectId, { cwd }).catch((e) => {
             console.warn("update project cwd failed", e);
           });
         }
@@ -50,17 +72,17 @@ export function AppShell() {
     } catch (e) {
       console.warn("pick directory failed", e);
     }
-  }, [dispatch, state.projectId]);
+  }, [setActiveCwd, touchProjects]);
 
   const { send, stop } = useChat({ onNeedDirectory: pickDirectory });
   // Reload the transcript whenever the active conversation changes (incl.
   // switching back to one whose turn streamed in the background).
   useConversationHistory();
-  const hasConversation = !!state.activeCwd;
-  const currentModel = state.models.find(
+  const hasConversation = !!activeCwd;
+  const currentModel = models.find(
     (m) =>
-      m.provider === state.model.model?.provider &&
-      m.id === state.model.model?.modelId,
+      m.provider === model.model?.provider &&
+      m.id === model.model?.modelId,
   );
 
   // Common status props. Model/thinking are driven from ~/.flown/config.json;
@@ -68,14 +90,14 @@ export function AppShell() {
   // and compaction), falling back to a tiny default before any turn runs.
   const contextWindow = currentModel?.contextWindow ?? 1_000_000;
   const contextPct =
-    state.contextTokens != null
-      ? Math.min(100, (state.contextTokens / contextWindow) * 100)
+    contextTokens != null
+      ? Math.min(100, (contextTokens / contextWindow) * 100)
       : undefined;
   const statusProps = {
-    busy: state.streaming,
+    busy: streaming,
     onStop: stop,
-    cwd: state.activeCwd ?? undefined,
-    gitBranch: state.activeCwd ? "master" : undefined,
+    cwd: activeCwd ?? undefined,
+    gitBranch: activeCwd ? "master" : undefined,
     contextPct,
     contextWindow,
     onPickDirectory: pickDirectory,
@@ -87,7 +109,7 @@ export function AppShell() {
 
       <main className="relative flex h-full flex-1 flex-col">
         <AnimatePresence mode="wait">
-          {state.activeView === "data" ? (
+          {activeView === "data" ? (
             <motion.div
               key="data"
               initial={{ opacity: 0 }}

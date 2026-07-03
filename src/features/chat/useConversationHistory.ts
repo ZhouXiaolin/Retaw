@@ -3,8 +3,9 @@
 // the live stream produces (reusing the shared tool formatting helpers so live
 // and historical tool rows render identically).
 import { useEffect, useRef } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { api, type HistoryMessageDto } from "../../lib/api";
-import { useApp, type ChatEntry } from "../../store/app";
+import { useAppStore, type ChatEntry } from "../../store/app";
 import {
   toolCallEntryFromHistory,
   toolResultEntryFromHistory,
@@ -69,7 +70,13 @@ export function historyRowToEntries(
 }
 
 export function useConversationHistory() {
-  const { state, dispatch } = useApp();
+  const { projectId, conversationId, conversationTouchedAt } = useAppStore(
+    useShallow((s) => ({
+      projectId: s.projectId,
+      conversationId: s.conversationId,
+      conversationTouchedAt: s.conversationTouchedAt,
+    })),
+  );
   // Track the last conversation (and the touch counter value at fetch time) so
   // we don't refetch on unrelated re-renders (e.g. streaming deltas touching
   // `state.messages`).
@@ -77,14 +84,6 @@ export function useConversationHistory() {
   // Guard against a stale fetch clobbering a newer selection: only apply a
   // result if the active conversation hasn't moved on by the time it resolves.
   const activeRef = useRef<string | null>(null);
-  // `state.config` is stable after first load, but reading it inside the
-  // effect closure would flag exhaustive-deps. Mirror it into a ref (the same
-  // stable-ref escape hatch used by loadedRef/activeRef) so the effect reads
-  // the latest value without listing `state.config` as a dependency.
-  const configRef = useRef(state.config);
-  configRef.current = state.config;
-
-  const { projectId, conversationId, conversationTouchedAt } = state;
 
   useEffect(() => {
     if (!projectId || !conversationId) {
@@ -106,12 +105,15 @@ export function useConversationHistory() {
       .getConversationHistory(projectId, conversationId)
       .then((res) => {
         if (cancelled || activeRef.current !== key) return;
-        const homeDir = configRef.current?.homeDir;
+        // Read config live from the store instead of mirroring into a ref —
+        // getState() always returns the latest value and keeps config out of
+        // this effect's dependency array (no refetch on config load).
+        const homeDir = useAppStore.getState().config?.homeDir;
         const entries = res.messages.flatMap((m) => historyRowToEntries(m, homeDir));
-        dispatch({ type: "set_messages", messages: entries });
+        useAppStore.getState().setMessages(entries);
         // Surface the backend's context-token estimate so the status-line
         // context chip reflects real usage (and auto-compact pressure).
-        dispatch({ type: "set_context_tokens", tokens: res.contextTokens ?? null });
+        useAppStore.getState().setContextTokens(res.contextTokens ?? null);
       })
       .catch((e) => {
         if (cancelled) console.warn("load conversation history failed", e);
@@ -120,5 +122,5 @@ export function useConversationHistory() {
     return () => {
       cancelled = true;
     };
-  }, [projectId, conversationId, conversationTouchedAt, dispatch]);
+  }, [projectId, conversationId, conversationTouchedAt]);
 }

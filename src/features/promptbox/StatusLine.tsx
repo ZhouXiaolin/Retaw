@@ -2,10 +2,12 @@
 // git branch · context usage. Interactive chips expose lightweight popovers for
 // model and thinking selection.
 import { ChevronRight, Folder, GitBranch, Hexagon, Search } from "lucide-react";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/react/shallow";
 import { BrandMark } from "../../components/BrandMark";
-import { useApp } from "../../store/app";
+import { Popover } from "../../components/Popover";
+import { useAppStore } from "../../store/app";
 import type { ModelRef, ModelSummary } from "../../lib/api";
 
 interface StatusLineProps {
@@ -25,7 +27,29 @@ export function StatusLine({
   onPickDirectory,
   popoverPlacement = "below",
 }: StatusLineProps) {
-  const { state, dispatch } = useApp();
+  const {
+    models,
+    model,
+    activeCwd: storeCwd,
+    conversationId,
+    branchesOpen,
+    branchFromEntryId,
+    setModel,
+    setThinkingLevel,
+    toggleBranches,
+  } = useAppStore(
+    useShallow((s) => ({
+      models: s.models,
+      model: s.model,
+      activeCwd: s.activeCwd,
+      conversationId: s.conversationId,
+      branchesOpen: s.branchesOpen,
+      branchFromEntryId: s.branchFromEntryId,
+      setModel: s.setModel,
+      setThinkingLevel: s.setThinkingLevel,
+      toggleBranches: s.toggleBranches,
+    })),
+  );
   const { t } = useTranslation();
   const [modelOpen, setModelOpen] = useState(false);
   const [thinkingOpen, setThinkingOpen] = useState(false);
@@ -34,38 +58,38 @@ export function StatusLine({
   // streaming into) a real conversation, switching cwd mid-chat makes no sense,
   // so the folder chip becomes a static label instead of a button. New task /
   // empty state keep it interactive.
-  const dirLocked = state.conversationId !== null;
+  const dirLocked = conversationId !== null;
 
   const currentModel = useMemo(
-    () => findModel(state.models, state.model.model),
-    [state.models, state.model.model],
+    () => findModel(models, model.model),
+    [models, model.model],
   );
-  const modelLabel = currentModel?.name ?? state.model.model?.modelId ?? "model";
+  const modelLabel = currentModel?.name ?? model.model?.modelId ?? "model";
   const thinkingLevels = currentModel?.thinkingLevels.length
     ? currentModel.thinkingLevels
     : ["off", "minimal", "low", "medium", "high", "xhigh"];
-  const visibleCwd = cwd ?? state.activeCwd;
+  const visibleCwd = cwd ?? storeCwd;
 
   const groupedModels = useMemo(() => {
     const needle = query.trim().toLowerCase();
     const filtered = needle
-      ? state.models.filter((m) =>
+      ? models.filter((m) =>
           `${m.name} ${m.id} ${m.provider}`.toLowerCase().includes(needle),
         )
-      : state.models;
+      : models;
 
-    return filtered.reduce<Record<string, ModelSummary[]>>((groups, model) => {
-      (groups[model.provider] ??= []).push(model);
+    return filtered.reduce<Record<string, ModelSummary[]>>((groups, m) => {
+      (groups[m.provider] ??= []).push(m);
       return groups;
     }, {});
-  }, [query, state.models]);
+  }, [query, models]);
   const ctx = fmtCtx(contextPct, contextWindow);
 
   return (
     <div className="prompt-legend prompt-legend-top flex items-center overflow-visible px-3 py-1 font-mono text-[12px] text-[var(--color-muted)] select-none whitespace-nowrap">
       <BrandMark size={14} />
       <Rail />
-      <PopoverHost open={modelOpen} onDismiss={() => setModelOpen(false)}>
+      <Popover open={modelOpen} onDismiss={() => setModelOpen(false)}>
         <StatusButton
           icon={<Hexagon size={12} />}
           label={modelLabel}
@@ -81,22 +105,19 @@ export function StatusLine({
             providers={Object.keys(groupedModels).sort()}
             query={query}
             onQuery={setQuery}
-            current={state.model.model}
+            current={model.model}
             placement={popoverPlacement}
-            onPick={(model) => {
-              dispatch({
-                type: "set_model",
-                model: { provider: model.provider, modelId: model.id },
-              });
+            onPick={(picked) => {
+              setModel({ provider: picked.provider, modelId: picked.id });
               setModelOpen(false);
             }}
           />
         )}
-      </PopoverHost>
+      </Popover>
       <Rail />
-      <PopoverHost open={thinkingOpen} onDismiss={() => setThinkingOpen(false)}>
+      <Popover open={thinkingOpen} onDismiss={() => setThinkingOpen(false)}>
         <StatusButton
-          label={`◕ ${state.model.thinkingLevel}`}
+          label={`◕ ${model.thinkingLevel}`}
           tone="teal"
           onClick={() => {
             setThinkingOpen((open) => !open);
@@ -106,15 +127,15 @@ export function StatusLine({
         {thinkingOpen && (
           <ThinkingPicker
             levels={thinkingLevels}
-            current={state.model.thinkingLevel}
+            current={model.thinkingLevel}
             placement={popoverPlacement}
             onPick={(level) => {
-              dispatch({ type: "set_thinking_level", thinkingLevel: level });
+              setThinkingLevel(level);
               setThinkingOpen(false);
             }}
           />
         )}
-      </PopoverHost>
+      </Popover>
       <Rail />
       {dirLocked ? (
         <Chip
@@ -144,14 +165,14 @@ export function StatusLine({
       )}
       {/* Toggle the branch/fork tree panel. Only relevant once a conversation
           is active (the tree is per-project). */}
-      {state.conversationId && (
+      {conversationId && (
         <>
           <Rail />
           <StatusButton
             icon={<GitBranch size={12} />}
-            tone={state.branchesOpen ? "teal" : undefined}
+            tone={branchesOpen ? "teal" : undefined}
             ariaLabel={t("branches.open")}
-            onClick={() => dispatch({ type: "toggle_branches" })}
+            onClick={() => toggleBranches()}
           />
         </>
       )}
@@ -159,7 +180,7 @@ export function StatusLine({
           flight: the chat is temporarily cropped to the branch point and the
           PromptBox is waiting for the message that will name + commit the
           branch. Esc cancels it (handled in the store). */}
-      {state.branchFromEntryId && (
+      {branchFromEntryId && (
         <>
           <Rail />
           <Chip
@@ -284,52 +305,6 @@ function ThinkingPicker({
         </button>
       ))}
     </div>
-  );
-}
-
-function PopoverHost({
-  open,
-  onDismiss,
-  children,
-}: {
-  open: boolean;
-  onDismiss: () => void;
-  children: React.ReactNode;
-}) {
-  const hostRef = useRef<HTMLSpanElement>(null);
-
-  // Dismiss on outside pointerdown. Listening on `pointerdown` (rather than
-  // `click`) lets a click land on the other trigger or a sibling chip without
-  // first toggling this popover back open — and avoids the race where `click`
-  // fires the trigger's own handler before we get a chance to close.
-  // `onDismiss` is wrapped in an Effect Event: it always reads the latest prop
-  // but isn't a dependency, so the listeners subscribe once per `open` instead
-  // of re-binding on every parent render.
-  const onDismissEvent = useEffectEvent(onDismiss);
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: PointerEvent) => {
-      const host = hostRef.current;
-      if (host && !host.contains(e.target as Node)) onDismissEvent();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onDismissEvent();
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  return (
-    <span ref={hostRef} className="relative inline-flex">
-      {children}
-    </span>
   );
 }
 
