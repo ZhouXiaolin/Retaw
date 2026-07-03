@@ -7,7 +7,8 @@ import { exportCsv, exportJson, resolveRecords } from "../features/data/exporter
 import { resetDataStore, useDataStore } from "../features/data/store";
 import type { DataRecord, FieldConfig, Table } from "../features/data/types";
 
-/** Minimal table builder for engine tests. */
+/** Minimal table builder for engine tests. The first field is treated as the
+ *  primary field (every table must have one). */
 function mkTable(
   fields: FieldConfig[],
   records: DataRecord[],
@@ -18,6 +19,7 @@ function mkTable(
     name: "test",
     createdAt: "2024-01-01",
     fields,
+    primaryFieldId: fields[0]?.id ?? "",
     records,
     views: [],
     activeViewId: "",

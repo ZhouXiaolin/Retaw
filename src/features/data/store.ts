@@ -42,7 +42,9 @@ import { evaluateFormulas } from "./formula/engine";
 // --- factory: a fresh blank table (5 fields × 4 empty rows) -----------------
 
 /** The default 5 fields a brand-new table starts with. Field ids are stable
- *  so seed data and tests can reference them. */
+ *  so seed data and tests can reference them. The first field (`title`, text)
+ *  is the table's primary field — it renders as the structural first column and
+ *  is excluded from `view.fieldOrder` (see docs/adr/0002-primary-field-per-table.md). */
 export const DEFAULT_FIELDS: FieldConfig[] = [
   { id: "title", name: "名称", type: "text", width: 220 },
   { id: "status", name: "状态", type: "select", width: 120, options: ["进行中", "已完成", "未开始"] },
@@ -51,13 +53,20 @@ export const DEFAULT_FIELDS: FieldConfig[] = [
   { id: "date", name: "日期", type: "date", width: 130 },
 ];
 
-/** The default grid view attached to every new table. */
+/** The id of the primary field on every blank/new table (the first DEFAULT_FIELDS
+ *  entry — a text field named 名称). Exported so callers can refer to it without
+ *  hardcoding the string. */
+export const DEFAULT_PRIMARY_FIELD_ID = DEFAULT_FIELDS[0].id;
+
+/** The default grid view attached to every new table. The primary field is
+ *  intentionally absent from `fieldOrder` — it renders as a standalone first
+ *  column outside the drag region, so the order list describes data columns only. */
 function defaultView(): ViewDef {
   return {
     id: `v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     name: "表格",
     type: "grid",
-    fieldOrder: DEFAULT_FIELDS.map((f) => f.id),
+    fieldOrder: DEFAULT_FIELDS.slice(1).map((f) => f.id),
     hiddenFields: [],
     sort: { field: null, direction: "asc" },
     groupField: null,
@@ -66,7 +75,8 @@ function defaultView(): ViewDef {
   };
 }
 
-/** Build a fresh table: 5 default fields, 4 empty records, one grid view. */
+/** Build a fresh table: 5 default fields, 4 empty records, one grid view. The
+ *  first default field (`title`) is the primary field. */
 function createBlankTable(name: string): Table {
   const view = defaultView();
   return {
@@ -74,6 +84,7 @@ function createBlankTable(name: string): Table {
     name,
     createdAt: today(),
     fields: DEFAULT_FIELDS.map((f) => ({ ...f })),
+    primaryFieldId: DEFAULT_PRIMARY_FIELD_ID,
     records: Array.from({ length: 4 }, () => ({ id: uid(), cells: {} })),
     views: [view],
     activeViewId: view.id,
@@ -286,6 +297,9 @@ export const useDataStore = create<DataState>()(
           produce((s: DataState) => {
             const t = s.tables[tableId];
             if (!t) return;
+            // The primary field is the table's identity and can never be
+            // deleted. Silently refuse (no throw) so callers don't special-case it.
+            if (fieldId === t.primaryFieldId) return;
             t.fields = t.fields.filter((f) => f.id !== fieldId);
             for (const r of t.records) delete r.cells[fieldId];
             for (const v of t.views) {
@@ -376,7 +390,9 @@ export const useDataStore = create<DataState>()(
               id,
               name: name ?? type,
               type,
-              fieldOrder: t.fields.map((f) => f.id),
+              // The primary field renders as a standalone first column outside
+              // the drag region, so fieldOrder lists data columns only.
+              fieldOrder: t.fields.filter((f) => f.id !== t.primaryFieldId).map((f) => f.id),
               hiddenFields: [],
               sort: { field: null, direction: "asc" },
               rowHeight: "medium",
@@ -586,7 +602,11 @@ export const useDataStore = create<DataState>()(
         ),
     }),
     {
-      name: "retaw-data-store-v2",
+      // Bumped v2 → v3 for the primary-field schema change: every Table gained a
+      // required `primaryFieldId`, and primary fields were removed from view
+      // `fieldOrder`/`hiddenFields`. Old v2 blobs are structurally incompatible
+      // (missing primaryFieldId), so we drop them and let seed rebuild.
+      name: "retaw-data-store-v3",
       // `window.localStorage` is the production target, but some embed/test
       // environments expose a `localStorage` whose methods are missing. Fall
       // back to an in-memory shim so the store never throws on persist.
@@ -812,7 +832,9 @@ export function resetDataStore(): void {
     sourceStatus: {},
     notifications: [],
   });
+  // Clear both stale keys so a downgrade/upgrade never loads incompatible state.
   safeLocalStorage().removeItem("retaw-data-store-v1");
+  safeLocalStorage().removeItem("retaw-data-store-v2");
 }
 
 /** Resolve a rule action's value expression against a record. Phase 1 supports:

@@ -90,17 +90,32 @@ export function GridView({ table }: { table: Table }) {
     useSensor(KeyboardSensor),
   );
 
-  // The visible + ordered fields for THIS view.
+  // The visible + ordered fields for THIS view. The primary field is NEVER here:
+  // it renders as a standalone structural first column (after the `#` row-number
+  // slot), outside the drag region, so fieldOrder/hiddenFields describe data
+  // columns only. See docs/adr/0002-primary-field-per-table.md.
   const shownFields = useMemo<FieldConfig[]>(() => {
     const byId = new Map(table.fields.map((f) => [f.id, f]));
     const ordered = view.fieldOrder
       .map((id) => byId.get(id))
       .filter((f): f is FieldConfig => Boolean(f));
     const tail = table.fields.filter(
-      (f) => !view.fieldOrder.includes(f.id) && !view.hiddenFields.includes(f.id),
+      (f) =>
+        f.id !== table.primaryFieldId &&
+        !view.fieldOrder.includes(f.id) &&
+        !view.hiddenFields.includes(f.id),
     );
-    return [...ordered, ...tail].filter((f) => !view.hiddenFields.includes(f.id));
-  }, [table.fields, view.fieldOrder, view.hiddenFields]);
+    return [...ordered, ...tail].filter(
+      (f) => f.id !== table.primaryFieldId && !view.hiddenFields.includes(f.id),
+    );
+  }, [table.fields, table.primaryFieldId, view.fieldOrder, view.hiddenFields]);
+
+  // The primary field — a standalone first column. Looked up once; rendered
+  // outside the SortableContext (no drag listener) just like the `#` slot.
+  const primaryField = useMemo(
+    () => table.fields.find((f) => f.id === table.primaryFieldId) ?? null,
+    [table.fields, table.primaryFieldId],
+  );
 
   const widthOf = (f: FieldConfig) => liveWidths[f.id] ?? f.width;
   const recordCount = groups.reduce((n, g) => n + g.records.length, 0);
@@ -218,6 +233,14 @@ export function GridView({ table }: { table: Table }) {
               <div className="sticky left-0 z-10 w-12 shrink-0 border-r border-[var(--color-hairline)] bg-[var(--color-surface-soft)] px-2 py-2 text-right text-[11px] font-medium uppercase tracking-wider text-[var(--color-muted-soft)]">
                 #
               </div>
+              {primaryField && (
+                <PrimaryHeaderCell
+                  field={primaryField}
+                  width={widthOf(primaryField)}
+                  onResize={(e) => onResizeStart(e, primaryField)}
+                  onConfig={() => setConfigField(primaryField)}
+                />
+              )}
               <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleHeaderDragEnd}>
                 <SortableContext items={shownFields.map((f) => f.id)} strategy={horizontalListSortingStrategy}>
                   {shownFields.map((field) => (
@@ -282,6 +305,7 @@ export function GridView({ table }: { table: Table }) {
                           record={rec}
                           index={rowIndex}
                           fields={shownFields}
+                          primaryField={primaryField}
                           widthOf={widthOf}
                           editMode={Boolean(view.editMode)}
                           onCell={(fieldId, value) => updateCell(table.id, rec.id, fieldId, value)}
@@ -541,6 +565,51 @@ function NewFieldForm({
 
 // --- header cell -------------------------------------------------------------
 
+/** The primary field's header. Rendered OUTSIDE the SortableContext (no drag
+ *  handle / listener) — it is always the first data column after the `#` slot
+ *  and cannot be reordered or hidden. Still supports resize + field config
+ *  (rename/retype). Mirrors SortableHeaderCell minus the grip + dnd plumbing. */
+function PrimaryHeaderCell({
+  field,
+  width,
+  onResize,
+  onConfig,
+}: {
+  field: FieldConfig;
+  width: number;
+  onResize: (e: React.PointerEvent) => void;
+  onConfig: () => void;
+}) {
+  return (
+    <div
+      style={{ width }}
+      // Sticky at left-12 (3rem) so it stays pinned just after the `#` slot
+      // (w-12) during horizontal scroll, mirroring how `#` is sticky at left-0.
+      // Opaque bg so scrolled data columns pass under it, not through it.
+      className="sticky left-12 z-10 flex shrink-0 items-center gap-1 border-r border-[var(--color-hairline)] bg-[var(--color-surface-soft)] px-3 py-2 text-[12px] font-medium uppercase tracking-wider text-[var(--color-muted)]"
+    >
+      {/* No drag grip: the primary column is pinned and not part of the
+          SortableContext. */}
+      <button
+        type="button"
+        onClick={onConfig}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onConfig();
+        }}
+        className="min-w-0 flex-1 truncate text-left hover:text-[var(--color-ink)]"
+        title={field.name}
+      >
+        {field.name}
+      </button>
+      <div
+        onPointerDown={onResize}
+        className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-[var(--color-primary)]/30"
+      />
+    </div>
+  );
+}
+
 function SortableHeaderCell({
   field,
   width,
@@ -596,6 +665,7 @@ function Row({
   record,
   index,
   fields,
+  primaryField,
   widthOf,
   editMode,
   onCell,
@@ -604,6 +674,9 @@ function Row({
   record: DataRecord;
   index: number;
   fields: FieldConfig[];
+  /** The table's primary field, rendered as a structural first column after
+   *  the `#` slot. null only if the table somehow lacks one. */
+  primaryField: FieldConfig | null;
   widthOf: (f: FieldConfig) => number;
   editMode: boolean;
   onCell: (fieldId: string, value: CellValue) => void;
@@ -628,6 +701,22 @@ function Row({
       >
         {index + 1}
       </div>
+      {/* Primary field — structural first data column, pinned (sticky left-12)
+          so it stays visible during horizontal scroll, like the `#` slot. */}
+      {primaryField && (
+        <div
+          style={{ width: widthOf(primaryField) }}
+          className="sticky left-12 z-10 flex shrink-0 items-center border-r border-[var(--color-hairline-soft)] bg-[var(--color-canvas)] px-2 py-2"
+        >
+          <CellRenderer
+            field={primaryField}
+            value={record.cells[primaryField.id]}
+            editMode={editMode}
+            onSave={(value) => onCell(primaryField.id, value)}
+            recordId={record.id}
+          />
+        </div>
+      )}
       {fields.map((field) => (
         <div
           key={field.id}

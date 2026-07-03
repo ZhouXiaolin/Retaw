@@ -28,6 +28,68 @@ function field(table: Table, id: string): FieldConfig {
   return f;
 }
 
+describe("primary field", () => {
+  it("every seed table has a primaryFieldId pointing at its first text field", () => {
+    const tasks = getTable("tbl-tasks");
+    expect(tasks.primaryFieldId).toBe("title");
+    expect(tasks.fields.find((f) => f.id === "title")?.type).toBe("text");
+
+    const stocks = getTable("tbl-stocks");
+    expect(stocks.primaryFieldId).toBe("name");
+    expect(stocks.fields.find((f) => f.id === "name")?.type).toBe("text");
+  });
+
+  it("a brand-new table (createBlankTable) ships with a primary field", () => {
+    const id = useDataStore.getState().createTable("临时表");
+    const t = getTable(id);
+    expect(typeof t.primaryFieldId).toBe("string");
+    // The default first field is the text "名称".
+    expect(t.primaryFieldId).toBe("title");
+    expect(t.fields.find((f) => f.id === t.primaryFieldId)?.type).toBe("text");
+  });
+
+  it("the primary field is never in any view's fieldOrder or hiddenFields", () => {
+    for (const tableId of ["tbl-tasks", "tbl-stocks"]) {
+      const t = getTable(tableId);
+      for (const v of t.views) {
+        expect(v.fieldOrder).not.toContain(t.primaryFieldId);
+        expect(v.hiddenFields).not.toContain(t.primaryFieldId);
+      }
+    }
+  });
+
+  it("the primary field can be renamed (updateField does not block it)", () => {
+    useDataStore.getState().updateField(SEED_TABLE, "title", { name: "事项" });
+    expect(field(getTable(), "title").name).toBe("事项");
+  });
+
+  it("the primary field can be retyped (updateField does not block it)", () => {
+    useDataStore.getState().updateField(SEED_TABLE, "title", { type: "number" });
+    expect(field(getTable(), "title").type).toBe("number");
+  });
+
+  it("deleteField silently refuses to remove the primary field", () => {
+    const before = getTable();
+    const primaryId = before.primaryFieldId;
+    useDataStore.getState().deleteField(SEED_TABLE, primaryId);
+    const after = getTable();
+    // Still there, no throw, unchanged.
+    expect(after.fields.some((f) => f.id === primaryId)).toBe(true);
+    expect(after.primaryFieldId).toBe(primaryId);
+    // Records untouched.
+    for (const r of after.records) {
+      expect(r.cells[primaryId]).toBe(before.records.find((x) => x.id === r.id)?.cells[primaryId]);
+    }
+  });
+
+  it("addField never puts a new field into the primary slot, and a non-primary field deletes normally", () => {
+    useDataStore.getState().addField(SEED_TABLE, { id: "f_tmp", name: "临时", type: "text" });
+    expect(getTable().primaryFieldId).toBe("title"); // unchanged
+    useDataStore.getState().deleteField(SEED_TABLE, "f_tmp");
+    expect(getTable().fields.some((f) => f.id === "f_tmp")).toBe(false);
+  });
+});
+
 describe("createTable", () => {
   it("creates a 5-field × 4-empty-row table and navigates to its editor", () => {
     const id = useDataStore.getState().createTable("临时表");
@@ -63,12 +125,13 @@ describe("field CRUD", () => {
   });
 
   it("reorderFields moves the field in every view's order", () => {
-    // title(0) summary(1) owner(2) status(3) priority(4) ...
+    // The primary field (title) is NOT in fieldOrder, so data columns start at
+    // index 0: summary(0) owner(1) status(2) priority(3) ...
     useDataStore.getState().reorderFields(SEED_TABLE, 0, 2);
     const t = getTable();
     const order = t.views[0].fieldOrder;
-    expect(order[2]).toBe("title");
-    expect(order[0]).toBe("summary");
+    expect(order[2]).toBe("summary");
+    expect(order[0]).toBe("owner");
   });
 
   it("deleteField removes the field, its cells, and cleans view refs", () => {

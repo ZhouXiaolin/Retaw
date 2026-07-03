@@ -73,6 +73,12 @@ const seedFields: FieldConfig[] = [
   { id: "completed", name: "已完成", type: "checkbox", width: 90 },
 ];
 
+/** The "任务管理" table's primary field id — its first text field ("标题").
+ *  It renders as a standalone first column and is excluded from every view's
+ *  `fieldOrder` / `hiddenFields` (see docs/adr/0002-primary-field-per-table.md).
+ *  Derived from `seedFields[0]` so it can't drift from the field it labels. */
+const TASK_PRIMARY_FIELD_ID = seedFields[0].id;
+
 function seedRecords(): DataRecord[] {
   return SEED_TASKS.map((t) => {
     const cells: DataRecord["cells"] = {
@@ -91,12 +97,16 @@ function seedRecords(): DataRecord[] {
   });
 }
 
+/** Field ids excluding the primary field — used to seed view `fieldOrder`,
+ *  since the primary field renders as a standalone first column. */
+const taskDataFieldIds = seedFields.slice(1).map((f) => f.id);
+
 function gridPreset(): ViewDef {
   return {
     id: "v-task-grid",
     name: "任务表格",
     type: "grid",
-    fieldOrder: seedFields.map((f) => f.id),
+    fieldOrder: taskDataFieldIds,
     hiddenFields: [],
     sort: { field: null, direction: "asc" },
     groupField: "priority",
@@ -110,7 +120,7 @@ function kanbanPreset(): ViewDef {
     id: "v-task-kanban",
     name: "看板",
     type: "kanban",
-    fieldOrder: seedFields.map((f) => f.id),
+    fieldOrder: taskDataFieldIds,
     hiddenFields: ["summary", "expectedEnd", "delayed", "actualEnd", "completed"],
     sort: { field: null, direction: "asc" },
     groupField: "status",
@@ -123,7 +133,7 @@ function calendarPreset(): ViewDef {
     id: "v-task-cal",
     name: "日历",
     type: "calendar",
-    fieldOrder: seedFields.map((f) => f.id),
+    fieldOrder: taskDataFieldIds,
     hiddenFields: [],
     sort: { field: null, direction: "asc" },
     dateField: "startDate",
@@ -179,6 +189,14 @@ const portfolioFields: FieldConfig[] = [
   { id: "note", name: "备注", type: "text", width: 100 },
 ];
 
+/** The "股票持仓" table's primary field id — its first text field ("名称").
+ *  Renders as the standalone first column, excluded from every view's order.
+ *  Derived from `portfolioFields[0]` so it can't drift from the field it labels. */
+const STOCK_PRIMARY_FIELD_ID = portfolioFields[0].id;
+
+/** Portfolio field ids excluding the primary field, for seeding view `fieldOrder`. */
+const stockDataFieldIds = portfolioFields.slice(1).map((f) => f.id);
+
 /** Holdings. 成本 vs the mock 现价 base is tuned so 通信ETF opens in loss (its
  *  ~1.576 现价 is below its 1.75 成本) and visibly arms the rules at load,
  *  while 半导体设备ETF sits marginally in profit and drifts as prices jitter. */
@@ -199,7 +217,7 @@ function portfolioGridView(): ViewDef {
     id: "v-stock-grid",
     name: "持仓",
     type: "grid",
-    fieldOrder: portfolioFields.map((f) => f.id),
+    fieldOrder: stockDataFieldIds,
     hiddenFields: [],
     sort: { field: "pnl", direction: "desc" },
     groupField: null,
@@ -215,7 +233,7 @@ function portfolioKanbanView(): ViewDef {
     id: "v-stock-kanban",
     name: "盈亏看板",
     type: "kanban",
-    fieldOrder: portfolioFields.map((f) => f.id),
+    fieldOrder: stockDataFieldIds,
     hiddenFields: ["pnlPct"],
     sort: { field: null, direction: "asc" },
     // groupField references a boolean formula field; groupRecords buckets on
@@ -236,7 +254,7 @@ function portfolioGalleryView(): ViewDef {
     id: "v-stock-gallery",
     name: "持仓画廊",
     type: "gallery",
-    fieldOrder: portfolioFields.map((f) => f.id),
+    fieldOrder: stockDataFieldIds,
     hiddenFields: ["pnlPct", "isLoss"],
     sort: { field: null, direction: "asc" },
     coverFieldId: "isLoss",
@@ -279,6 +297,7 @@ function seedStockTable(): Table {
     icon: "📈",
     createdAt: "2024-11-08",
     fields: portfolioFields,
+    primaryFieldId: STOCK_PRIMARY_FIELD_ID,
     records: portfolioRecords(),
     views,
     activeViewId: views[0].id,
@@ -296,6 +315,7 @@ export function seedTables(): { tables: Record<string, Table>; tableOrder: strin
     icon: "✓",
     createdAt: "2024-11-08",
     fields: seedFields,
+    primaryFieldId: TASK_PRIMARY_FIELD_ID,
     records: seedRecords(),
     views,
     activeViewId: views[0].id,
