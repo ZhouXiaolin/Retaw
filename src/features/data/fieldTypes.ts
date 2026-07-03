@@ -15,6 +15,7 @@ import {
   Calendar,
   Sigma,
   Radio,
+  Link2,
   type LucideIcon,
 } from "lucide-react";
 import type { FieldType } from "./types";
@@ -44,6 +45,7 @@ export const FIELD_TYPE_META: Record<FieldType, FieldTypeMeta> = {
   image: { labelKey: "data.fieldType.image", icon: ImageIcon },
   formula: { labelKey: "data.fieldType.formula", icon: Sigma },
   source: { labelKey: "data.fieldType.source", icon: Radio },
+  relation: { labelKey: "data.fieldType.relation", icon: Link2 },
 };
 
 export const FIELD_TYPE_ORDER: FieldType[] = [
@@ -57,6 +59,7 @@ export const FIELD_TYPE_ORDER: FieldType[] = [
   "image",
   "formula",
   "source",
+  "relation",
 ];
 
 /** Deterministic accent for a free-form string (a tag value, a user id, …).

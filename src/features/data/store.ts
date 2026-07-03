@@ -121,7 +121,7 @@ interface DataState {
   goHome: () => void;
 
   // field CRUD
-  addField: (tableId: string, field: { id: string; name: string; type: FieldType; options?: string[]; formula?: string; source?: FieldSourceBinding }) => void;
+  addField: (tableId: string, field: { id: string; name: string; type: FieldType; options?: string[]; formula?: string; source?: FieldSourceBinding; relation?: { foreignTableId: string } }) => void;
   updateField: (tableId: string, fieldId: string, patch: Partial<Omit<FieldConfig, "id">>) => void;
   reorderFields: (tableId: string, from: number, to: number) => void;
   updateFieldWidth: (tableId: string, fieldId: string, width: number) => void;
@@ -249,6 +249,7 @@ export const useDataStore = create<DataState>()(
               options: field.options,
               formula: field.formula,
               source: field.source,
+              relation: field.relation,
               width: 150,
             });
             // Append to every view's field order so it shows up.
@@ -602,11 +603,11 @@ export const useDataStore = create<DataState>()(
         ),
     }),
     {
-      // Bumped v2 → v3 for the primary-field schema change: every Table gained a
-      // required `primaryFieldId`, and primary fields were removed from view
-      // `fieldOrder`/`hiddenFields`. Old v2 blobs are structurally incompatible
-      // (missing primaryFieldId), so we drop them and let seed rebuild.
-      name: "retaw-data-store-v3",
+      // Bumped v3 → v4 when the seeded 任务管理 table gained a `relation` field
+      // ("关联持仓" → 股票持仓) to demo issue #9. The schema is backward-
+      // compatible (FieldConfig.relation is optional), but a persisted v3 blob
+      // would shadow the new seed field, so we drop it and let seed rebuild.
+      name: "retaw-data-store-v4",
       // `window.localStorage` is the production target, but some embed/test
       // environments expose a `localStorage` whose methods are missing. Fall
       // back to an in-memory shim so the store never throws on persist.
@@ -835,6 +836,7 @@ export function resetDataStore(): void {
   // Clear both stale keys so a downgrade/upgrade never loads incompatible state.
   safeLocalStorage().removeItem("retaw-data-store-v1");
   safeLocalStorage().removeItem("retaw-data-store-v2");
+  safeLocalStorage().removeItem("retaw-data-store-v3");
 }
 
 /** Resolve a rule action's value expression against a record. Phase 1 supports:
@@ -883,3 +885,26 @@ export function getParamValue(record: DataRecord, param: ParamSource): string | 
   if (v === null || v === undefined) return null;
   return String(v);
 }
+
+/** Resolve a relation cell's display value: look up the referenced recordId in
+ *  the foreign table and return that record's *primary field* value. Returns
+ *  `null` when the cell is empty, the foreign table is missing, the record was
+ *  deleted (a dangling reference), or the foreign table has no primary field —
+ *  so the renderer can uniformly show a `—` placeholder without crashing.
+ *
+ *  Pure: takes the table map directly so it's testable without a store. The
+ *  relation cell stores a bare recordId pointer, not a data copy (see
+ *  CONTEXT.md §关联字段 / §设计准则). */
+export function resolveRelationDisplay(
+  tables: Record<string, Table>,
+  foreignTableId: string | undefined,
+  recordId: CellValue,
+): CellValue {
+  if (recordId === null || recordId === undefined || recordId === "") return null;
+  const foreign = tables[foreignTableId ?? ""];
+  if (!foreign) return null;
+  const rec = foreign.records.find((r) => r.id === String(recordId));
+  if (!rec) return null; // dangling reference
+  return rec.cells[foreign.primaryFieldId] ?? null;
+}
+

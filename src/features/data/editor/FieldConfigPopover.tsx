@@ -29,6 +29,10 @@ export function FieldConfigPopover({
   const deleteField = useDataStore((s) => s.deleteField);
   const table = useDataStore((s) => s.tables[tableId]);
   const dataSources = table?.dataSources ?? [];
+  /** All tables — relation fields pick a foreign target from these (excluding
+   *  self: a table linking to itself is the rollup's job, not the demo scope). */
+  const tables = useDataStore((s) => s.tables);
+  const otherTables = Object.values(tables).filter((t) => t.id !== tableId);
 
   const open = Boolean(field);
   // Local draft so edits don't mutate the store on every keystroke.
@@ -39,6 +43,7 @@ export function FieldConfigPopover({
   const [sourceId, setSourceId] = useState("");
   const [paramFieldId, setParamFieldId] = useState("");
   const [everyMs, setEveryMs] = useState(5000);
+  const [foreignTableId, setForeignTableId] = useState("");
 
   // Seed the draft whenever a different field is opened.
   useEffect(() => {
@@ -54,11 +59,13 @@ export function FieldConfigPopover({
       : undefined;
     setParamFieldId(firstFieldParam && firstFieldParam.from === "field" ? firstFieldParam.fieldId : table?.fields.find((f) => f.id !== field.id)?.id ?? "");
     setEveryMs(field.source?.everyMs ?? 5000);
-  }, [field, dataSources, table]);
+    setForeignTableId(field.relation?.foreignTableId ?? otherTables[0]?.id ?? "");
+  }, [field, dataSources, table, otherTables]);
 
   const needsOptions = type === "select" || type === "tag";
   const needsFormula = type === "formula";
   const needsSource = type === "source";
+  const needsRelation = type === "relation";
   const nameChanged = field ? name.trim() !== field.name : false;
   const typeChanged = field ? type !== field.type : false;
   const optsChanged = field
@@ -71,7 +78,8 @@ export function FieldConfigPopover({
       paramFieldId !== (Object.values(field.source?.params ?? {}).find((p) => p.from === "field") as { fieldId?: string } | undefined)?.fieldId ||
       everyMs !== (field.source?.everyMs ?? 5000)
     : false;
-  const dirty = nameChanged || typeChanged || optsChanged || formulaChanged || sourceChanged;
+  const relationChanged = field ? foreignTableId !== (field.relation?.foreignTableId ?? "") : false;
+  const dirty = nameChanged || typeChanged || optsChanged || formulaChanged || sourceChanged || relationChanged;
 
   const apply = () => {
     if (!field || !name.trim()) return;
@@ -83,6 +91,7 @@ export function FieldConfigPopover({
         : undefined,
       formula: needsFormula ? formula : undefined,
       source: undefined,
+      relation: needsRelation && foreignTableId ? { foreignTableId } : undefined,
     };
     if (needsSource && sourceId && paramFieldId) {
       const binding: FieldSourceBinding = {
@@ -127,6 +136,7 @@ export function FieldConfigPopover({
                     { value: "image", label: t("data.fieldType.image") },
                     { value: "formula", label: t("data.fieldType.formula") },
                     { value: "source", label: t("data.fieldType.source") },
+                    { value: "relation", label: t("data.fieldType.relation") },
                   ]}
                 />
               </Field>
@@ -163,6 +173,15 @@ export function FieldConfigPopover({
                     />
                   </Field>
                 </>
+              )}
+              {needsRelation && (
+                <Field label={t("data.relationTargetTable")} hint={t("data.relationTargetTableHint")}>
+                  <Select
+                    value={foreignTableId}
+                    onChange={setForeignTableId}
+                    options={otherTables.map((t2) => ({ value: t2.id, label: t2.name }))}
+                  />
+                </Field>
               )}
             </div>
             <div className="mt-4 flex items-center justify-between">
