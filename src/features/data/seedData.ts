@@ -8,9 +8,14 @@
 //
 // A second seeded table — "股票持仓" — demonstrates the reactive layers:
 //   • a `source` field (现价) bound to a mock stock-quote DataSource that ticks
-//   • a `formula` field (盈亏) computed from (现价 - 买入价) × 持仓
-//   • a `rollup` field (关联任务数) reverse-looking-up 任务管理 via its relation
+//   • `rollup` fields (持仓 / 成本) reverse-looking-up 交易流水 via its relation
+//   • `formula` fields (盈亏 / 收益率 / 是否亏损) deriving from 现价 + the rollups
 //   • a `field-change` rule that notifies when 盈亏 < 0
+//
+// A third seeded table — "交易流水" — is the rollup detail table: each row is a
+// buy/sell whose 关联持仓 relation points at a 股票持仓 row. Six trades reconcile
+// to 持仓 6900/7100 and 成本 ≈1.790/1.750 — the headline demo of the full
+// cross-table rollup chain (issue #11).
 import type { DataRecord, DataSource, FieldConfig, Rule, Table, ViewDef } from "./types";
 
 const USERS = ["周北北", "黄泡泡", "刘贝拉"];
@@ -72,11 +77,6 @@ const seedFields: FieldConfig[] = [
   { id: "delayed", name: "是否延期", type: "checkbox", width: 90 },
   { id: "actualEnd", name: "实际结束", type: "date", width: 130 },
   { id: "completed", name: "已完成", type: "checkbox", width: 90 },
-  // A relation field pointing at the 股票持仓 table — demonstrates a
-  // cross-table many-to-one pointer. The cell stores a bare recordId (e.g.
-  // seed-stock-0); the renderer reverse-looks-up that row's primary field
-  // (名称) to show "半导体设备ETF国泰" instead of the opaque id. See #9.
-  { id: "linkedHolding", name: "关联持仓", type: "relation", width: 160, relation: { foreignTableId: "tbl-stocks" } },
 ];
 
 /** The "任务管理" table's primary field id — its first text field ("标题").
@@ -99,20 +99,10 @@ function seedRecords(): DataRecord[] {
       delayed: t.delayed,
       actualEnd: t.actualEnd ?? null,
       completed: t.completed,
-      // Bare recordId pointer into 股票持仓 (or null). See TASK_HOLDING_LINK.
-      linkedHolding: TASK_HOLDING_LINK[id] ?? null,
     };
     return { id, cells };
   });
 }
-
-/** Two seeded cross-table links so the relation field has a live demo out of
- *  the box: the first task → 半导体设备ETF国泰, the third → 通信ETF国泰. The cell
- *  stores the bare recordId; the renderer shows the holding's 名称. */
-const TASK_HOLDING_LINK: Record<string, string> = {
-  "seed-1": "seed-stock-0",
-  "seed-3": "seed-stock-1",
-};
 
 /** Field ids excluding the primary field — used to seed view `fieldOrder`,
  *  since the primary field renders as a standalone first column. */
@@ -187,7 +177,27 @@ const stockSource: DataSource = {
 
 const portfolioFields: FieldConfig[] = [
   { id: "name", name: "名称", type: "text", width: 150 },
-  { id: "cost", name: "成本", type: "number", width: 90 },
+  // 成本 / 持仓 are now ROLLUP fields — derived from the 交易流水 detail table by
+  // reverse-looking-up the trades whose 关联持仓 points at this holding. They
+  // replaced the dead `number` constants in the seed; the cell no longer stores
+  // a value (rollup cells are never persisted — the engine owns them).
+  //   持仓 = buys − sells (net position)
+  //   成本 = volume-weighted average buy price
+  // Both reference 交易流水 fields by display name; the predicate `{方向}="买入"`
+  // filters the reverse-lookup set (relation-algebra selection). See #11 + ADR
+  // 0004. The element-wise `{价格}*{数量}` keeps the product inside the rollup
+  // expression because the engine reads raw detail cells, not the detail table's
+  // `金额` formula value (ADR 0004 §后果).
+  {
+    id: "cost",
+    name: "成本",
+    type: "rollup",
+    width: 90,
+    rollup: {
+      through: { tableId: "tbl-trades", fieldId: "stock" },
+      formula: 'SUM({价格}*{数量},{方向}="买入") / SUM({数量},{方向}="买入")',
+    },
+  },
   {
     id: "price",
     name: "现价",
@@ -199,21 +209,22 @@ const portfolioFields: FieldConfig[] = [
       everyMs: 4000,
     },
   },
-  { id: "qty", name: "持仓", type: "number", width: 80 },
+  {
+    id: "qty",
+    name: "持仓",
+    type: "rollup",
+    width: 80,
+    rollup: {
+      through: { tableId: "tbl-trades", fieldId: "stock" },
+      formula: 'SUM({数量},{方向}="买入") - SUM({数量},{方向}="卖出")',
+    },
+  },
+  // 盈亏 / 收益率 reference the rollup columns 成本 / 持仓 — the rollup → formula
+  // bridge feeds rollup values in as scalar inputs (ADR 0004 §决策 3), so a
+  // same-table formula reads `{持仓}` / `{成本}` just like any other column.
   { id: "pnl", name: "盈亏", type: "formula", width: 110, formula: "({现价} - {成本}) * {持仓}" },
   { id: "pnlPct", name: "收益率", type: "formula", width: 90, formula: "({现价} - {成本}) / {成本}" },
   { id: "isLoss", name: "是否亏损", type: "formula", width: 90, formula: "{盈亏} < 0" },
-  // A rollup field — reverse-looks-up the 任务管理 table via its `linkedHolding`
-  // relation field (which points back here) and counts how many tasks reference
-  // each holding. Demonstrates the cross-table aggregation chain end-to-end
-  // (issue #10). The full 流水→持仓 demo is deferred to #11.
-  {
-    id: "linkedTaskCount",
-    name: "关联任务数",
-    type: "rollup",
-    width: 110,
-    rollup: { through: { tableId: "tbl-tasks", fieldId: "linkedHolding" }, formula: "COUNT()" },
-  },
   { id: "note", name: "备注", type: "text", width: 100 },
 ];
 
@@ -225,18 +236,21 @@ const STOCK_PRIMARY_FIELD_ID = portfolioFields[0].id;
 /** Portfolio field ids excluding the primary field, for seeding view `fieldOrder`. */
 const stockDataFieldIds = portfolioFields.slice(1).map((f) => f.id);
 
-/** Holdings. 成本 vs the mock 现价 base is tuned so 通信ETF opens in loss (its
- *  ~1.576 现价 is below its 1.75 成本) and visibly arms the rules at load,
- *  while 半导体设备ETF sits marginally in profit and drifts as prices jitter. */
-const SEED_HOLDINGS: { name: string; cost: number; qty: number }[] = [
-  { name: "半导体设备ETF国泰", cost: 1.789, qty: 6900 },
-  { name: "通信ETF国泰", cost: 1.75, qty: 7100 },
+/** Holdings. 成本 / 持仓 are no longer stored dead values — they are rollup-
+ *  derived from 交易流水 (see `portfolioFields`). The cell now stores only the
+ *  name (the source ticker) and 备注 (the rule's write target). 成本 vs the mock
+ *  现价 base is tuned so 通信ETF opens in loss (its ~1.576 现价 is below the
+ *  流水-derived 成本 of 1.75) and visibly arms the rules at load, while
+ *  半导体设备ETF sits marginally in profit and drifts as prices jitter. */
+const SEED_HOLDINGS: { name: string }[] = [
+  { name: "半导体设备ETF国泰" },
+  { name: "通信ETF国泰" },
 ];
 
 function portfolioRecords(): DataRecord[] {
   return SEED_HOLDINGS.map((h, i) => ({
     id: `seed-stock-${i}`,
-    cells: { name: h.name, cost: h.cost, qty: h.qty, note: null },
+    cells: { name: h.name, note: null },
   }));
 }
 
@@ -334,6 +348,110 @@ function seedStockTable(): Table {
   };
 }
 
+// ─── 交易流水 (trade ledger) seed — the rollup detail table ─────────────
+//
+// 交易流水 is the *detail* table that feeds 股票持仓's 持仓 / 成本 rollup
+// columns. Each row is one buy/sell action; its 关联持仓 relation cell stores
+// the bare recordId of a 股票持仓 row (a many-to-one foreign key — ADR 0003).
+// The rollup engine reverse-looks-up "which trades point at this holding?" and
+// aggregates them into the master's derived columns (ADR 0004). This is the
+// full cross-table chain that validates the Rollup PRD end-to-end (#11).
+//
+// Six trades — three per ETF — are tuned so 持仓 / 成本 reconcile exactly:
+//   半导体设备ETF国泰 (seed-stock-0): buy 1.750×3000, buy 1.820×4000, sell 1.790×100
+//     → 持仓 = 6900,  成本 = (5250+7280)/7000 = 1.79
+//   通信ETF国泰      (seed-stock-1): buy 1.700×4000, buy 1.800×4000, sell 1.600×900
+//     → 持仓 = 7100,  成本 = (6800+7200)/8000 = 1.75
+//
+// `金额` is a *display-only* formula column ({价格}*{数量}). The rollup engine
+// does NOT read it — ADR 0004 §后果 records that rollup reads raw detail cells,
+// not the detail table's parsed formula values, so the cost rollup re-does the
+// multiply inside its own expression (`SUM({价格}*{数量}, …)`).
+
+/** Trade direction options — shared between the field config and the seed rows. */
+const DIRECTION_OPTS = ["买入", "卖出"];
+
+const tradeFields: FieldConfig[] = [
+  // Primary field = 日期 (date). Issue #11 explicitly requires the ledger's
+  // primary field to be the date; this departs from the text-primary convention
+  // of the other two seeded tables, but ADR 0002 only mandates "one primary,
+  // first column, non-deletable" — a date primary is natural for a ledger.
+  { id: "date", name: "日期", type: "date", width: 130 },
+  { id: "stock", name: "关联持仓", type: "relation", width: 160, relation: { foreignTableId: "tbl-stocks" } },
+  { id: "dir", name: "方向", type: "select", width: 90, options: DIRECTION_OPTS },
+  { id: "price", name: "价格", type: "number", width: 90 },
+  { id: "qty", name: "数量", type: "number", width: 90 },
+  // Display-only element-wise product. The cost rollup redoes this multiply
+  // inside its expression rather than reading this formula value (ADR 0004).
+  { id: "amount", name: "金额", type: "formula", width: 110, formula: "{价格}*{数量}" },
+];
+
+/** The "交易流水" table's primary field id — its first field ("日期", a date).
+ *  Renders as the standalone first column, excluded from view `fieldOrder`. */
+const TRADE_PRIMARY_FIELD_ID = tradeFields[0].id;
+
+/** Ledger field ids excluding the primary field, for seeding view `fieldOrder`. */
+const tradeDataFieldIds = tradeFields.slice(1).map((f) => f.id);
+
+/** The six seed trades. recordId is stable (`seed-trade-N`) so rollup tests can
+ *  reference detail rows deterministically. The `stock` cell is the bare
+ *  recordId pointer into 股票持仓 (ADR 0003). */
+interface SeedTrade {
+  date: string;
+  stockId: string;
+  dir: "买入" | "卖出";
+  price: number;
+  qty: number;
+}
+
+const SEED_TRADES: SeedTrade[] = [
+  // 半导体设备ETF国泰 — net 6900, cost ≈ 1.790
+  { date: "2024-11-18", stockId: "seed-stock-0", dir: "买入", price: 1.75, qty: 3000 },
+  { date: "2024-11-20", stockId: "seed-stock-0", dir: "买入", price: 1.82, qty: 4000 },
+  { date: "2024-11-22", stockId: "seed-stock-0", dir: "卖出", price: 1.79, qty: 100 },
+  // 通信ETF国泰 — net 7100, cost = 1.750 (opens in loss: 现价 base 1.576 < cost)
+  { date: "2024-11-19", stockId: "seed-stock-1", dir: "买入", price: 1.7, qty: 4000 },
+  { date: "2024-11-21", stockId: "seed-stock-1", dir: "买入", price: 1.8, qty: 4000 },
+  { date: "2024-11-23", stockId: "seed-stock-1", dir: "卖出", price: 1.6, qty: 900 },
+];
+
+function tradeRecords(): DataRecord[] {
+  return SEED_TRADES.map((t, i) => ({
+    id: `seed-trade-${i}`,
+    cells: { date: t.date, stock: t.stockId, dir: t.dir, price: t.price, qty: t.qty },
+  }));
+}
+
+function tradeGridView(): ViewDef {
+  return {
+    id: "v-trade-grid",
+    name: "流水",
+    type: "grid",
+    fieldOrder: tradeDataFieldIds,
+    hiddenFields: [],
+    sort: { field: "date", direction: "asc" },
+    groupField: null,
+    rowHeight: "medium",
+    editMode: false,
+  };
+}
+
+/** Build the seeded "交易流水" detail table. */
+function seedTradesTable(): Table {
+  const views = [tradeGridView()];
+  return {
+    id: "tbl-trades",
+    name: "交易流水",
+    icon: "💸",
+    createdAt: "2024-11-08",
+    fields: tradeFields,
+    primaryFieldId: TRADE_PRIMARY_FIELD_ID,
+    records: tradeRecords(),
+    views,
+    activeViewId: views[0].id,
+  };
+}
+
 /** Build the seeded "任务管理" table. */
 export function seedTables(): { tables: Record<string, Table>; tableOrder: string[] } {
   const views = [gridPreset(), kanbanPreset(), calendarPreset()];
@@ -349,9 +467,12 @@ export function seedTables(): { tables: Record<string, Table>; tableOrder: strin
     activeViewId: views[0].id,
   };
   const stockTable = seedStockTable();
+  const tradeTable = seedTradesTable();
   return {
-    tables: { [taskTable.id]: taskTable, [stockTable.id]: stockTable },
-    // Stocks first — it's the headline demo of the reactive layers.
-    tableOrder: [stockTable.id, taskTable.id],
+    tables: { [taskTable.id]: taskTable, [stockTable.id]: stockTable, [tradeTable.id]: tradeTable },
+    // Stocks first (headline demo of the reactive layers), then its 交易流水
+    // detail table right beside it so the rollup chain's master + detail are
+    // adjacent in the sidebar, then 任务管理.
+    tableOrder: [stockTable.id, tradeTable.id, taskTable.id],
   };
 }

@@ -219,17 +219,37 @@ describe("evaluateRollups — through precision", () => {
   });
 });
 
-// ── Integration with the seeded store (smoke) ──────────────────────────────
+// ── Integration with the seeded store — the 交易流水→持仓 chain (#11) ────────
 
 describe("evaluateRollups — store integration", () => {
-  it("counts linked tasks per holding on the seeded 股票持仓 table", () => {
+  it("derives 持仓 (net position) from the seeded 交易流水 reverse-lookup", () => {
     const tables = useDataStore.getState().tables;
     const stocks = tables["tbl-stocks"];
     expect(stocks).toBeDefined();
-    expect(stocks.fields.some((f) => f.id === "linkedTaskCount" && f.type === "rollup")).toBe(true);
+    expect(stocks.fields.some((f) => f.id === "qty" && f.type === "rollup")).toBe(true);
     const { rollupValues } = evaluateRollups(tables, "tbl-stocks");
-    // seed-1 → seed-stock-0, seed-3 → seed-stock-1: each holding has 1 linked task.
-    expect(rollupValues["seed-stock-0"].linkedTaskCount).toBe(1);
-    expect(rollupValues["seed-stock-1"].linkedTaskCount).toBe(1);
+    // 半导体设备ETF国泰: buys 3000+4000, sells 100 → net 6900.
+    expect(rollupValues["seed-stock-0"].qty).toBe(6900);
+    // 通信ETF国泰: buys 4000+4000, sells 900 → net 7100.
+    expect(rollupValues["seed-stock-1"].qty).toBe(7100);
+  });
+
+  it("derives 成本 (volume-weighted average buy price) from 交易流水", () => {
+    const tables = useDataStore.getState().tables;
+    const { rollupValues } = evaluateRollups(tables, "tbl-stocks");
+    // 半导体设备: (1.75×3000 + 1.82×4000) / (3000+4000) = 12530/7000 ≈ 1.79.
+    expect(rollupValues["seed-stock-0"].cost).toBeCloseTo(1.79, 2);
+    // 通信: (1.7×4000 + 1.8×4000) / (4000+4000) = 14000/8000 = 1.75.
+    expect(rollupValues["seed-stock-1"].cost).toBeCloseTo(1.75, 2);
+  });
+
+  it("uses only the 买入 predicate for cost (sells do not move the basis)", () => {
+    const tables = useDataStore.getState().tables;
+    const { rollupValues } = evaluateRollups(tables, "tbl-stocks");
+    // 半导体设备's sell was at 1.79 × 100. If the predicate leaked sells into
+    // the cost basis, the denominator would be 7000 and the numerator would
+    // include +179, shifting cost away from 1.79. Asserting the clean 1.79
+    // confirms the {方向}="买入" predicate filters sells out of the average.
+    expect(rollupValues["seed-stock-0"].cost).toBeCloseTo(1.79, 3);
   });
 });

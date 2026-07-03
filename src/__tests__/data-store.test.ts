@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  computeDerivedMap,
   computeGridView,
   filterRecords,
   groupRecords,
@@ -30,7 +31,7 @@ function field(table: Table, id: string): FieldConfig {
 }
 
 describe("primary field", () => {
-  it("every seed table has a primaryFieldId pointing at its first text field", () => {
+  it("every seed table has a primaryFieldId pointing at its first field", () => {
     const tasks = getTable("tbl-tasks");
     expect(tasks.primaryFieldId).toBe("title");
     expect(tasks.fields.find((f) => f.id === "title")?.type).toBe("text");
@@ -38,6 +39,12 @@ describe("primary field", () => {
     const stocks = getTable("tbl-stocks");
     expect(stocks.primaryFieldId).toBe("name");
     expect(stocks.fields.find((f) => f.id === "name")?.type).toBe("text");
+
+    // 交易流水's primary field is 日期 (date) — issue #11 explicitly requires a
+    // date primary for the ledger, departing from the text-primary convention.
+    const trades = getTable("tbl-trades");
+    expect(trades.primaryFieldId).toBe("date");
+    expect(trades.fields.find((f) => f.id === "date")?.type).toBe("date");
   });
 
   it("a brand-new table (createBlankTable) ships with a primary field", () => {
@@ -50,7 +57,7 @@ describe("primary field", () => {
   });
 
   it("the primary field is never in any view's fieldOrder or hiddenFields", () => {
-    for (const tableId of ["tbl-tasks", "tbl-stocks"]) {
+    for (const tableId of ["tbl-tasks", "tbl-stocks", "tbl-trades"]) {
       const t = getTable(tableId);
       for (const v of t.views) {
         expect(v.fieldOrder).not.toContain(t.primaryFieldId);
@@ -382,5 +389,61 @@ describe("computeGridView", () => {
       const sorted = [...titles].sort((a, b) => a.localeCompare(b));
       expect(titles).toEqual(sorted);
     }
+  });
+});
+
+// ── 交易流水 → 股票持仓 rollup chain (issue #11 acceptance) ───────────────
+//
+// The headline demo: editing ONE trade re-derives the master's 持仓 (rollup) →
+// 成本 (rollup) → 盈亏 (formula, reads the rollups) → 是否亏损 (formula, reads
+// 盈亏). `computeDerivedMap` runs both layers (rollup then formula) in one call,
+// so this exercises the full reactive chain against the real seeded tables.
+
+describe("交易流水 → 持仓 derived chain", () => {
+  /** Recompute the derived overlay for 股票持仓 against the live store. */
+  function derivedStocks() {
+    const tables = useDataStore.getState().tables;
+    return computeDerivedMap(tables["tbl-stocks"], tables);
+  }
+
+  it("持仓 reconciles to 6900 / 7100 from the six seed trades", () => {
+    const d = derivedStocks();
+    expect(d.get("seed-stock-0")!.cells.qty).toBe(6900);
+    expect(d.get("seed-stock-1")!.cells.qty).toBe(7100);
+  });
+
+  it("成本 reconciles to ≈1.79 / 1.75 (volume-weighted average of buys)", () => {
+    const d = derivedStocks();
+    expect(d.get("seed-stock-0")!.cells.cost).toBeCloseTo(1.79, 2);
+    expect(d.get("seed-stock-1")!.cells.cost).toBeCloseTo(1.75, 2);
+  });
+
+  it("editing a trade's 数量 re-derives 持仓 / 成本 / 盈亏 / 是否亏损 in lockstep", () => {
+    // Before: 半导体设备 first buy = 1.75 × 3000 (seed-trade-0). Bump qty to 5000.
+    useDataStore.getState().updateCell("tbl-trades", "seed-trade-0", "qty", 5000);
+    const d = derivedStocks();
+    // 持仓: buys (5000+4000) − sells 100 = 8900.
+    expect(d.get("seed-stock-0")!.cells.qty).toBe(8900);
+    // 成本: (1.75×5000 + 1.82×4000) / (5000+4000) = 16030/9000 ≈ 1.7811.
+    expect(d.get("seed-stock-0")!.cells.cost).toBeCloseTo(16030 / 9000, 3);
+    // 盈亏 = (现价 − 成本) × 持仓. 现价 is null in the raw seed (no source tick in
+    // this test), so the formula reads 现价 as 0 → 盈亏 = (0 − cost) × qty, a loss.
+    const cost = d.get("seed-stock-0")!.cells.cost as number;
+    const qty = d.get("seed-stock-0")!.cells.qty as number;
+    expect(d.get("seed-stock-0")!.cells.pnl).toBeCloseTo((0 - cost) * qty, 2);
+    // 是否亏损 is a boolean formula on {盈亏} < 0 → true here.
+    expect(d.get("seed-stock-0")!.cells.isLoss).toBe(true);
+    // 通信ETF (seed-stock-1) is untouched by this edit.
+    expect(d.get("seed-stock-1")!.cells.qty).toBe(7100);
+  });
+
+  it("changing a trade's 方向 from 买入 to 卖出 flips the master's 持仓", () => {
+    // seed-trade-4 is 通信ETF's second buy (1.8 × 4000). Flip it to a sell.
+    useDataStore.getState().updateCell("tbl-trades", "seed-trade-4", "dir", "卖出");
+    const d = derivedStocks();
+    // 通信ETF 持仓: buys 4000 − sells (4000 [new] + 900) = 4000 − 4900 = −900.
+    // A negative position is semantically valid (oversold) and surfaces as a
+    // real number — the engine does not clamp.
+    expect(d.get("seed-stock-1")!.cells.qty).toBe(-900);
   });
 });
