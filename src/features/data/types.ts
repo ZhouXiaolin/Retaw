@@ -123,6 +123,14 @@ export interface Table {
   records: DataRecord[];
   views: ViewDef[];
   activeViewId: string;
+  /** This table's identity field — what answers "this record is who". Exactly
+   *  one field per table (the conceptual primary key; note uniqueness is NOT
+   *  enforced — see CONTEXT.md §设计准则). Locked to the grid's structural first
+   *  column (after the `#` row-number slot), undeletable, never hidden/moved
+   *  (it is excluded from every view's `fieldOrder` / `hiddenFields`).
+   *  Renameable and retypable via `updateField`.
+   *  See docs/adr/0002-primary-field-per-table.md. */
+  primaryFieldId: string;
   /** Reusable fetchers referenced by `source`-typed fields. */
   dataSources?: DataSource[];
   /** Event/condition/action rules attached to this table. */
