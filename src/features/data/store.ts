@@ -18,6 +18,7 @@
 // a custom `StateStorage` (`getItem`/`setItem` calling axios) to `persist`. The
 // actions stay pure-synchronous.
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { persist, createJSONStorage, type StateStorage } from "zustand/middleware";
 import { produce } from "immer";
 import { useMemo } from "react";
@@ -30,6 +31,7 @@ import type {
   FieldSourceBinding,
   ParamSource,
   RecordGroup,
+  RollupThrough,
   Rule,
   RuleAction,
   Table,
@@ -38,6 +40,7 @@ import type {
 } from "./types";
 import { seedTables } from "./seedData";
 import { evaluateFormulas } from "./formula/engine";
+import { evaluateRollups } from "./rollup/engine";
 
 // --- factory: a fresh blank table (5 fields × 4 empty rows) -----------------
 
@@ -121,7 +124,7 @@ interface DataState {
   goHome: () => void;
 
   // field CRUD
-  addField: (tableId: string, field: { id: string; name: string; type: FieldType; options?: string[]; formula?: string; source?: FieldSourceBinding; relation?: { foreignTableId: string } }) => void;
+  addField: (tableId: string, field: { id: string; name: string; type: FieldType; options?: string[]; formula?: string; source?: FieldSourceBinding; relation?: { foreignTableId: string }; rollup?: { through: RollupThrough; formula: string } }) => void;
   updateField: (tableId: string, fieldId: string, patch: Partial<Omit<FieldConfig, "id">>) => void;
   reorderFields: (tableId: string, from: number, to: number) => void;
   updateFieldWidth: (tableId: string, fieldId: string, width: number) => void;
@@ -144,9 +147,10 @@ interface DataState {
   setActiveView: (tableId: string, viewId: string) => void;
   updateView: (tableId: string, viewId: string, patch: Partial<Omit<ViewDef, "id">>) => void;
 
-  // field binding extension (formula + source) — non-breaking on addField
+  // field binding extension (formula + source + rollup) — non-breaking on addField
   addFieldFormula: (tableId: string, field: { id: string; name: string; formula: string }) => void;
   addFieldSource: (tableId: string, field: { id: string; name: string; source: FieldSourceBinding; outputType: "text" | "number" | "date" }) => void;
+  addFieldRollup: (tableId: string, field: { id: string; name: string; through: RollupThrough; formula: string }) => void;
 
   // data source + rule CRUD
   addDataSource: (tableId: string, source: Omit<DataSource, "id">) => string;
@@ -250,6 +254,7 @@ export const useDataStore = create<DataState>()(
               formula: field.formula,
               source: field.source,
               relation: field.relation,
+              rollup: field.rollup,
               width: 150,
             });
             // Append to every view's field order so it shows up.
@@ -486,6 +491,23 @@ export const useDataStore = create<DataState>()(
           }),
         ),
 
+      addFieldRollup: (tableId, field) =>
+        set(
+          produce((s: DataState) => {
+            const t = s.tables[tableId];
+            if (!t) return;
+            if (t.fields.some((f) => f.id === field.id)) return;
+            t.fields.push({
+              id: field.id,
+              name: field.name,
+              type: "rollup",
+              rollup: { through: field.through, formula: field.formula },
+              width: 150,
+            });
+            for (const v of t.views) v.fieldOrder.push(field.id);
+          }),
+        ),
+
       // --- data source + rule CRUD -----------------------------------------
       addDataSource: (tableId, source) => {
         const id = `ds-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -603,11 +625,12 @@ export const useDataStore = create<DataState>()(
         ),
     }),
     {
-      // Bumped v3 → v4 when the seeded 任务管理 table gained a `relation` field
-      // ("关联持仓" → 股票持仓) to demo issue #9. The schema is backward-
-      // compatible (FieldConfig.relation is optional), but a persisted v3 blob
-      // would shadow the new seed field, so we drop it and let seed rebuild.
-      name: "retaw-data-store-v4",
+      // Bumped v4 → v5 when the seeded 股票持仓 table gained a `rollup` field
+      // ("关联任务数", reverse-looking-up 任务管理) to demo issue #10. The
+      // schema is backward-compatible (FieldConfig.rollup is optional), but a
+      // persisted v4 blob would shadow the new seed field, so we drop it and
+      // let seed rebuild.
+      name: "retaw-data-store-v5",
       // `window.localStorage` is the production target, but some embed/test
       // environments expose a `localStorage` whose methods are missing. Fall
       // back to an in-memory shim so the store never throws on persist.
@@ -788,25 +811,93 @@ export function computeGridView(
   return [{ id: "all", name: "全部", records }];
 }
 
-/** Compute derived records: raw records with formula cell values overlaid via
- *  Hyperformula. Source values are already in the raw cells (the source engine
- *  writes them); only formulas need re-evaluation here. Returns a map keyed by
- *  record id for O(1) overlay. */
+/** Compute the derived cell overlay for one table: rollup values (layer 1)
+ *  then formula values fed those as scalar inputs (layer 2), merged per record.
+ *  Pure — shared by the render-time `useDerivedRecords` hook and the exporter's
+ *  `resolveRecords` so the two never drift (CONTEXT.md §反应式计算模型).
+ *
+ *  `rollupTables` must contain at least the master table plus every detail
+ *  table a rollup field reverse-looks-up; pass the whole `tables` map when you
+ *  have it (exporter) or a focused subset (the hook, for dependency tracking). */
+export function computeDerivedMap(
+  table: Table,
+  rollupTables: Record<string, Table>,
+): Map<string, DataRecord> {
+  const hasFormulas = table.fields.some((f) => f.type === "formula" && f.formula);
+  const hasRollups = table.fields.some((f) => f.type === "rollup");
+  const out = new Map<string, DataRecord>();
+  if (!hasFormulas && !hasRollups) return out;
+
+  // Layer 1 — rollup. Empty map when there are no rollup fields.
+  const { rollupValues } = hasRollups ? evaluateRollups(rollupTables, table.id) : { rollupValues: {} };
+  // Layer 2 — formula, with rollup values fed in as scalar inputs so a
+  // formula can reference a rollup column (the rollup → formula bridge).
+  const { formulaValues } = hasFormulas
+    ? evaluateFormulas(table, rollupValues)
+    : { formulaValues: {} };
+
+  for (const rec of table.records) {
+    const rv = rollupValues[rec.id];
+    const fv = formulaValues[rec.id];
+    if (!rv && !fv) continue;
+    out.set(rec.id, { id: rec.id, cells: { ...rec.cells, ...rv, ...fv } });
+  }
+  return out;
+}
+
+/** Compute derived records: raw records with derived cell values overlaid.
+ *
+ *  Two derived layers run here, in order (CONTEXT.md §反应式计算模型):
+ *    1. ROLLUP — cross-table reverse-lookup aggregation. Runs first because a
+ *       same-table formula may reference a rollup column (the bridge forming
+ *       the rollup → formula derived chain).
+ *    2. FORMULA — same-record Hyperformula evaluation, fed the rollup values
+ *       as scalar inputs so `{rollup列}` resolves inside a formula.
+ *
+ *  Both results merge into one map keyed by record id for O(1) overlay. Source
+ *  values are already in the raw cells (the source engine writes them), so
+ *  they need no re-evaluation here.
+ *
+ *  Dependency tracking leans on React referential equality: the rollup memo
+ *  depends ONLY on the *detail* table object references the rollup fields name
+ *  via `through` (not the whole table map). A 现价 source tick on the master
+ *  table mutates the master object — which `table` already keys the memo on —
+ *  but does NOT change the detail tables' references, so rollup recomputes
+ *  only when a detail record actually changes (see ADR 0004 §后果). */
 export function useDerivedRecords(tableId: string | null): Map<string, DataRecord> {
   const table = useDataStore((s) => (tableId ? s.tables[tableId] : undefined));
+  // Select ONLY the detail tables this table's rollup fields reverse-look-up,
+  // not the entire table map. The memo below depends on these object refs, so
+  // a change to an unrelated table (or a 现价 tick on the master) doesn't bump
+  // them and doesn't re-trigger rollup. `useShallow` keeps the array reference
+  // stable across renders unless one of the detail-table identities actually
+  // changes — without it the selector returns a fresh array every render.
+  const detailTables = useDataStore(
+    useShallow((s) => {
+      if (!tableId) return [] as Table[];
+      const t = s.tables[tableId];
+      if (!t) return [] as Table[];
+      const ids = new Set<string>();
+      for (const f of t.fields) {
+        if (f.type === "rollup" && f.rollup) ids.add(f.rollup.through.tableId);
+      }
+      const out: Table[] = [];
+      for (const id of ids) {
+        const dt = s.tables[id];
+        if (dt) out.push(dt);
+      }
+      return out;
+    }),
+  );
   return useMemo(() => {
     if (!table) return new Map();
-    const hasFormulas = table.fields.some((f) => f.type === "formula" && f.formula);
-    if (!hasFormulas) return new Map();
-    const { formulaValues } = evaluateFormulas(table);
-    const out = new Map<string, DataRecord>();
-    for (const rec of table.records) {
-      const fv = formulaValues[rec.id];
-      if (!fv) continue;
-      out.set(rec.id, { id: rec.id, cells: { ...rec.cells, ...fv } });
-    }
-    return out;
-  }, [table]);
+    // Build the minimal table map the rollup engine needs (master + its detail
+    // tables). Using the focused `detailTables` here keeps recompute tied to
+    // the detail objects' identities, not the whole store.
+    const rollupTables: Record<string, Table> = { [table.id]: table };
+    for (const dt of detailTables) rollupTables[dt.id] = dt;
+    return computeDerivedMap(table, rollupTables);
+  }, [table, detailTables]);
 }
 
 /** Convenience selector: the active table's computed view rows, memoised on
@@ -837,6 +928,7 @@ export function resetDataStore(): void {
   safeLocalStorage().removeItem("retaw-data-store-v1");
   safeLocalStorage().removeItem("retaw-data-store-v2");
   safeLocalStorage().removeItem("retaw-data-store-v3");
+  safeLocalStorage().removeItem("retaw-data-store-v4");
 }
 
 /** Resolve a rule action's value expression against a record. Phase 1 supports:

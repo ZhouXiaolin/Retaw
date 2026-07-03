@@ -96,6 +96,39 @@ describe("evaluateFormulas", () => {
     const ev = evaluateFormulas(table);
     expect(ev.formulaValues.r1.ratio).toBe("#DIV_BY_ZERO");
   });
+
+  it("feeds rollup values as scalar inputs so a formula can reference a rollup column", () => {
+    // A rollup column ("持仓") whose value is computed elsewhere, plus a
+    // formula ("市值") that reads it. evaluateFormulas should pick up the
+    // rollup value from `derivedInputs` and use it inside the formula — the
+    // rollup → formula derived bridge.
+    const table = mkTable(
+      [
+        { id: "price", name: "现价", type: "number", width: 100 },
+        { id: "pos", name: "持仓", type: "rollup", width: 100, rollup: { through: { tableId: "x", fieldId: "y" }, formula: "SUM({数量})" } },
+        { id: "mv", name: "市值", type: "formula", width: 120, formula: "{现价} * {持仓}" },
+      ],
+      [{ id: "r1", cells: { price: 10 } }],
+    );
+    // Pretend the rollup engine produced pos=100 for r1.
+    const ev = evaluateFormulas(table, { r1: { pos: 100 } });
+    // 市值 = 10 * 100 = 1000.
+    expect(ev.formulaValues.r1.mv).toBe(1000);
+  });
+
+  it("ignores rollup values when no derivedInputs are supplied (rollup cell reads null)", () => {
+    const table = mkTable(
+      [
+        { id: "price", name: "现价", type: "number", width: 100 },
+        { id: "pos", name: "持仓", type: "rollup", width: 100, rollup: { through: { tableId: "x", fieldId: "y" }, formula: "SUM({数量})" } },
+        { id: "mv", name: "市值", type: "formula", width: 120, formula: "{现价} * {持仓}" },
+      ],
+      [{ id: "r1", cells: { price: 10 } }],
+    );
+    const ev = evaluateFormulas(table);
+    // 持仓 is null → 现价 * 0 = 0 (HF treats blank as 0 in arithmetic).
+    expect(ev.formulaValues.r1.mv).toBe(0);
+  });
 });
 
 describe("evaluatePredicate", () => {

@@ -462,7 +462,7 @@ function SortPopover({
 /** Fields that make sense to group by. select/tag have explicit option
  *  buckets; text/checkbox/formula bucket by their (coerced) string value.
  *  number/date/source/image/richtext are too discrete to group usefully. */
-const GROUPABLE_TYPES = new Set(["select", "tag", "text", "checkbox", "formula"]);
+const GROUPABLE_TYPES = new Set(["select", "tag", "text", "checkbox", "formula", "rollup"]);
 
 function GroupPopover({
   view,
@@ -502,7 +502,15 @@ function NewFieldForm({
 }: {
   tableId: string;
   onCancel: () => void;
-  onCreate: (f: { id: string; name: string; type: import("../types").FieldType; options?: string[]; formula?: string; relation?: { foreignTableId: string } }) => void;
+  onCreate: (f: {
+    id: string;
+    name: string;
+    type: import("../types").FieldType;
+    options?: string[];
+    formula?: string;
+    relation?: { foreignTableId: string };
+    rollup?: { through: { tableId: string; fieldId: string }; formula: string };
+  }) => void;
 }) {
   const { t } = useTranslation();
   const tables = useDataStore((s) => s.tables);
@@ -512,10 +520,27 @@ function NewFieldForm({
   const [options, setOptions] = useState("");
   const [formula, setFormula] = useState("");
   const [foreignTableId, setForeignTableId] = useState(otherTables[0]?.id ?? "");
+  // Rollup state: the detail table + its relation field pointing back here.
+  const detailTables = Object.values(tables).filter(
+    (t2) =>
+      t2.id !== tableId &&
+      t2.fields.some((f) => f.type === "relation" && f.relation?.foreignTableId === tableId),
+  );
+  const [rollupTableId, setRollupTableId] = useState(detailTables[0]?.id ?? "");
+  const detailFields = rollupTableId
+    ? (tables[rollupTableId]?.fields ?? []).filter(
+        (f) => f.type === "relation" && f.relation?.foreignTableId === tableId,
+      )
+    : [];
+  const [rollupFieldId, setRollupFieldId] = useState(detailFields[0]?.id ?? "");
+  const [rollupFormula, setRollupFormula] = useState("");
   const needsOptions = type === "select" || type === "tag";
   const needsRelation = type === "relation";
+  const needsRollup = type === "rollup";
   // A relation field can only be created if at least one other table exists.
   const relationBlocked = needsRelation && otherTables.length === 0;
+  // A rollup needs a detail table that links back here.
+  const rollupBlocked = needsRollup && detailTables.length === 0;
   return (
     <div className="flex flex-col gap-3">
       <Field label={t("data.colPopoverNameLabel")}>
@@ -537,6 +562,7 @@ function NewFieldForm({
             { value: "formula", label: t("data.fieldType.formula") },
             { value: "source", label: t("data.fieldType.source") },
             { value: "relation", label: t("data.fieldType.relation") },
+            { value: "rollup", label: t("data.fieldType.rollup") },
           ]}
         />
       </Field>
@@ -563,12 +589,49 @@ function NewFieldForm({
           )}
         </Field>
       )}
+      {needsRollup && (
+        <>
+          {rollupBlocked ? (
+            <div className="text-[12px] text-[var(--color-muted)]">{t("data.rollupNoRelation")}</div>
+          ) : (
+            <>
+              <Field label={t("data.rollupThroughTable")} hint={t("data.rollupThroughTableHint")}>
+                <Select
+                  value={rollupTableId}
+                  onChange={(v) => {
+                    setRollupTableId(v);
+                    const firstRel = (tables[v]?.fields ?? []).find(
+                      (f) => f.type === "relation" && f.relation?.foreignTableId === tableId,
+                    );
+                    setRollupFieldId(firstRel?.id ?? "");
+                  }}
+                  options={detailTables.map((t2) => ({ value: t2.id, label: t2.name }))}
+                />
+              </Field>
+              <Field label={t("data.rollupThroughField")} hint={t("data.rollupThroughFieldHint")}>
+                <Select
+                  value={rollupFieldId}
+                  onChange={setRollupFieldId}
+                  options={detailFields.map((f) => ({ value: f.id, label: f.name }))}
+                />
+              </Field>
+              <Field label={t("data.rollupFormula")} hint={t("data.rollupFormulaHint")}>
+                <TextInput
+                  value={rollupFormula}
+                  onChange={setRollupFormula}
+                  placeholder='SUM({数量}, {方向}="买入") - SUM({数量}, {方向}="卖出")'
+                />
+              </Field>
+            </>
+          )}
+        </>
+      )}
       <div className="flex justify-end gap-2 pt-1">
         <SecondaryButton onClick={onCancel}>{t("data.colPopoverCancel")}</SecondaryButton>
         <SecondaryButton
-          active={name.trim().length > 0 && !relationBlocked}
+          active={name.trim().length > 0 && !relationBlocked && !rollupBlocked}
           onClick={() => {
-            if (!name.trim() || relationBlocked) return;
+            if (!name.trim() || relationBlocked || rollupBlocked) return;
             onCreate({
               id: `f_${name.trim().toLowerCase().replace(/\s+/g, "_")}_${Math.random().toString(36).slice(2, 5)}`,
               name: name.trim(),
@@ -578,6 +641,10 @@ function NewFieldForm({
                 : undefined,
               formula: type === "formula" ? formula : undefined,
               relation: needsRelation && foreignTableId ? { foreignTableId } : undefined,
+              rollup:
+                needsRollup && rollupTableId && rollupFieldId
+                  ? { through: { tableId: rollupTableId, fieldId: rollupFieldId }, formula: rollupFormula }
+                  : undefined,
             });
           }}
         >

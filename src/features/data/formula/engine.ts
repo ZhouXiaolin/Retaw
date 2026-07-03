@@ -51,8 +51,18 @@ export interface EvaluatedTable {
 /**
  * Synchronise a table's records + fields into a fresh HF sheet, recompute,
  * and read back formula cell values.
+ *
+ * `derivedInputs` carries rollup (and any other pre-computed derived) cell
+ * values keyed by recordId → fieldId. When a field is a rollup, its value is
+ * read from there (not the raw record — rollup cells are never stored) so a
+ * formula can reference the rollup column as a scalar. This is the bridge that
+ * forms the rollup → formula multi-layer derived chain (CONTEXT.md §反应式计
+ * 算模型). Omit it for plain single-layer formula evaluation.
  */
-export function evaluateFormulas(table: Table): EvaluatedTable {
+export function evaluateFormulas(
+  table: Table,
+  derivedInputs?: Record<string, Record<string, CellValue>>,
+): EvaluatedTable {
   const formulaFields = table.fields.filter((f) => f.type === "formula" && f.formula);
   if (formulaFields.length === 0) return { formulaValues: {} };
 
@@ -74,12 +84,17 @@ export function evaluateFormulas(table: Table): EvaluatedTable {
   table.records.forEach((rec, ri) => {
     const hfRow = ri + FIRST_DATA_ROW_INDEX;
     const row: (string | number | boolean | null)[] = table.fields.map((field) => {
-      const raw = rec.cells[field.id];
       if (field.type === "formula" && field.formula) {
         const a1 = translateForRow(field.formula, ri + FIRST_DATA_ROW, layout, table.fields);
         return `=${a1}`;
       }
-      return toHF(raw);
+      // Rollup columns are derived read-only inputs: feed their pre-computed
+      // value into HF so same-table formulas can read it as a scalar.
+      if (field.type === "rollup" && derivedInputs) {
+        const v = derivedInputs[rec.id]?.[field.id];
+        return toHF(v);
+      }
+      return toHF(rec.cells[field.id]);
     });
     hf.setCellContents({ sheet: sheetId, row: hfRow, col: 0 }, [row]);
   });

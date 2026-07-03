@@ -18,6 +18,9 @@
 //                a red `#ERR` token. The value comes from the derived overlay.
 //   • source   — read-only fetched value (source engine). A small status dot
 //                shows loading/error; the last known value persists.
+//   • rollup   — read-only cross-table aggregate (rollup engine). Renders
+//                exactly like formula (errors `#ERR`, booleans chip, numbers
+//                formatted); the value comes from the derived overlay too.
 //   • relation — a cross-table pointer. The cell stores a bare recordId; the
 //                renderer reverse-looks-up the foreign record and shows its
 //                primary field value. Clicking opens a record picker that
@@ -53,16 +56,19 @@ export function CellRenderer({
 }) {
   const { t } = useTranslation();
 
-  // Formula: read-only computed value. Errors surface as `#ERR`-style tokens
-  // (the engine stringifies HF errors as `#TYPE`). Show them in red. Booleans
-  // render as a green/red chip (e.g. a "是否亏损" derived field); numbers get
-  // light formatting so PnL reads cleanly.
-  if (field.type === "formula") {
+  // Derived (formula / rollup): read-only computed value. Both layers surface
+  // errors as `#ERR`-style tokens (the engine stringifies HF / rollup errors as
+  // `#TYPE` / `#ERR`). Show them in red. Booleans render as a green/red chip
+  // (e.g. a "是否亏损" formula field); numbers get light formatting so PnL reads
+  // cleanly. Rollup mirrors formula exactly — only the tooltip expression
+  // source differs (field.rollup?.formula vs field.formula). See #10.
+  if (field.type === "formula" || field.type === "rollup") {
+    const expr = field.type === "rollup" ? field.rollup?.formula : field.formula;
     const v = value ?? null;
     const isErr = typeof v === "string" && v.startsWith("#");
     if (isErr) {
       return (
-        <span className="px-1 text-[13px] text-[var(--color-error)]" title={field.formula ?? ""}>
+        <span className="px-1 text-[13px] text-[var(--color-error)]" title={expr ?? ""}>
           {v}
         </span>
       );
@@ -75,7 +81,7 @@ export function CellRenderer({
               ? "bg-[var(--color-accent-coral)]/12 text-[var(--color-accent-coral)]"
               : "bg-[var(--color-accent-teal)]/12 text-[var(--color-accent-teal)]"
           }`}
-          title={field.formula ?? ""}
+          title={expr ?? ""}
         >
           {v ? t("data.formulaTrue") : t("data.formulaFalse")}
         </span>
@@ -86,14 +92,14 @@ export function CellRenderer({
       return (
         <span
           className={`px-1 text-[13px] tabular-nums ${neg ? "text-[var(--color-accent-coral)]" : "text-[var(--color-ink)]"}`}
-          title={field.formula ?? ""}
+          title={expr ?? ""}
         >
           {neg ? `-${Math.abs(v).toLocaleString()}` : v.toLocaleString()}
         </span>
       );
     }
     return (
-      <span className="px-1 text-[13px] text-[var(--color-ink)]" title={field.formula ?? ""}>
+      <span className="px-1 text-[13px] text-[var(--color-ink)]" title={expr ?? ""}>
         {v ?? "—"}
       </span>
     );

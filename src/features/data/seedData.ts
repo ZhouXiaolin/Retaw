@@ -9,6 +9,7 @@
 // A second seeded table — "股票持仓" — demonstrates the reactive layers:
 //   • a `source` field (现价) bound to a mock stock-quote DataSource that ticks
 //   • a `formula` field (盈亏) computed from (现价 - 买入价) × 持仓
+//   • a `rollup` field (关联任务数) reverse-looking-up 任务管理 via its relation
 //   • a `field-change` rule that notifies when 盈亏 < 0
 import type { DataRecord, DataSource, FieldConfig, Rule, Table, ViewDef } from "./types";
 
@@ -202,6 +203,17 @@ const portfolioFields: FieldConfig[] = [
   { id: "pnl", name: "盈亏", type: "formula", width: 110, formula: "({现价} - {成本}) * {持仓}" },
   { id: "pnlPct", name: "收益率", type: "formula", width: 90, formula: "({现价} - {成本}) / {成本}" },
   { id: "isLoss", name: "是否亏损", type: "formula", width: 90, formula: "{盈亏} < 0" },
+  // A rollup field — reverse-looks-up the 任务管理 table via its `linkedHolding`
+  // relation field (which points back here) and counts how many tasks reference
+  // each holding. Demonstrates the cross-table aggregation chain end-to-end
+  // (issue #10). The full 流水→持仓 demo is deferred to #11.
+  {
+    id: "linkedTaskCount",
+    name: "关联任务数",
+    type: "rollup",
+    width: 110,
+    rollup: { through: { tableId: "tbl-tasks", fieldId: "linkedHolding" }, formula: "COUNT()" },
+  },
   { id: "note", name: "备注", type: "text", width: 100 },
 ];
 
